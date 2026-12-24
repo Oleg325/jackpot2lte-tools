@@ -1,0 +1,2413 @@
+From e5db4f746333c2b12b19837d37de54a168087479 Mon Sep 17 00:00:00 2001
+From: jackpot2lte <jackpot2lte@localhost>
+Date: Thu, 24 Dec 2026 23:58:34 +0400
+Subject: [PATCH 2/3] arm64: exynos7885: jackpot2lte: battery/charger, LED
+ patterns, watchdog, cpuidle, Wi-Fi AP/P2P
+
+---
+ .../bindings/iio/adc/samsung,exynos-adc.yaml  |  12 +-
+ .../dts/exynos/exynos7885-jackpot2lte.dts     | 167 +++++++
+ arch/arm64/boot/dts/exynos/exynos7885.dtsi    |  84 ++++
+ drivers/clk/samsung/clk-exynos7885.c          |  11 +-
+ drivers/clocksource/exynos_mct.c              |  14 +-
+ drivers/firmware/arm/psci/psci.c              |  34 +-
+ drivers/iio/adc/exynos_adc.c                  |  84 +++-
+ drivers/leds/rgb/leds-s2mu004-rgb.c           | 316 +++++++++++-
+ drivers/net/wireless/scsc/cfg80211_ops.c      |  16 +
+ drivers/power/supply/s2mu004-charger.c        | 472 ++++++++++++++++--
+ drivers/power/supply/s2mu005-battery.c        | 304 +++++++++++
+ drivers/soc/samsung/Makefile                  |   1 +
+ drivers/soc/samsung/exynos-pmu.c              |   5 +
+ drivers/soc/samsung/exynos-pmu.h              |   3 +
+ drivers/soc/samsung/exynos7885-pmu.c          | 103 ++++
+ drivers/watchdog/s3c2410_wdt.c                |  17 +
+ include/dt-bindings/clock/exynos7885.h        |   2 +
+ include/linux/mfd/samsung/s2mu004.h           |  26 +
+ 18 files changed, 1611 insertions(+), 60 deletions(-)
+ create mode 100644 drivers/soc/samsung/exynos7885-pmu.c
+
+diff --git a/Documentation/devicetree/bindings/iio/adc/samsung,exynos-adc.yaml b/Documentation/devicetree/bindings/iio/adc/samsung,exynos-adc.yaml
+index def879f6e..f549c256a 100644
+--- a/Documentation/devicetree/bindings/iio/adc/samsung,exynos-adc.yaml
++++ b/Documentation/devicetree/bindings/iio/adc/samsung,exynos-adc.yaml
+@@ -18,6 +18,7 @@ properties:
+           - samsung,exynos3250-adc
+           - samsung,exynos4212-adc                # Exynos4212 and Exynos4412
+           - samsung,exynos7-adc
++          - samsung,exynos7885-adc
+           - samsung,s3c6410-adc
+           - samsung,s5pv210-adc
+       - items:
+@@ -63,12 +64,21 @@ required:
+   - clock-names
+   - interrupts
+   - "#io-channel-cells"
+-  - vdd-supply
+ 
+ additionalProperties:
+   type: object
+ 
+ allOf:
++  - if:
++      properties:
++        compatible:
++          not:
++            contains:
++              const: samsung,exynos7885-adc
++    then:
++      required:
++        - vdd-supply
++
+   - if:
+       properties:
+         compatible:
+diff --git a/arch/arm64/boot/dts/exynos/exynos7885-jackpot2lte.dts b/arch/arm64/boot/dts/exynos/exynos7885-jackpot2lte.dts
+index 791e07ed5..ff3da0bd5 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7885-jackpot2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos7885-jackpot2lte.dts
+@@ -91,6 +91,166 @@ power-key {
+ 		};
+ 	};
+ 
++	/*
++	 * 3500 mAh Li-ion from the downstream battery node. Charging stops
++	 * outside 0..50 C and is reduced outside 15..41 C; below 5 C the
++	 * vendor policy also stops charging until 10 C.
++	 */
++	battery: battery {
++		compatible = "simple-battery";
++		device-chemistry = "lithium-ion";
++		charge-full-design-microamp-hours = <3500000>;
++		energy-full-design-microwatt-hours = <15225000>;
++		voltage-min-design-microvolt = <3400000>;
++		voltage-max-design-microvolt = <4350000>;
++		constant-charge-voltage-max-microvolt = <4350000>;
++		constant-charge-current-max-microamp = <2500000>;
++		charge-term-current-microamp = <350000>;
++		operating-range-celsius = <0 50>;
++		alert-celsius = <15 41>;
++	};
++
++	/*
++	 * Battery NTC on ADC channel 1, also the fuel gauge's temperature
++	 * through its thermal zone (looked up by name, no probe dependency).
++	 */
++	battery_ntc: thermal-sensor-battery {
++		compatible = "generic-adc-thermal";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&adc 1>;
++		io-channel-names = "sensor-channel";
++		temperature-lookup-table = <(-20000) 3676
++					    (-15000) 3559
++					    (-10000) 3440
++					    (-7000) 3371
++					    (-5000) 3284
++					    (-3000) 3229
++					    (-1000) 3176
++					    0 3154
++					    1000 3102
++					    3000 3012
++					    5000 2959
++					    8000 2831
++					    10000 2755
++					    15000 2536
++					    20000 2301
++					    25000 2057
++					    30000 1824
++					    35000 1612
++					    40000 1400
++					    45000 1217
++					    47000 1157
++					    49000 1091
++					    51000 1035
++					    53000 967
++					    55000 908
++					    57000 852
++					    58000 827
++					    60000 743
++					    62000 726
++					    65000 686
++					    75000 470
++					    80000 431
++					    90000 319>;
++	};
++
++	/* NTC next to the SoC on ADC channel 0 */
++	ap_ntc: thermal-sensor-ap {
++		compatible = "generic-adc-thermal";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&adc 0>;
++		io-channel-names = "sensor-channel";
++		temperature-lookup-table = <(-20000) 3523
++					    (-15000) 3412
++					    (-10000) 3296
++					    (-7000) 3205
++					    (-5000) 3120
++					    (-3000) 3076
++					    (-1000) 3018
++					    0 2992
++					    1000 2959
++					    3000 2894
++					    5000 2828
++					    8000 2717
++					    10000 2638
++					    15000 2396
++					    20000 2210
++					    25000 1976
++					    30000 1755
++					    35000 1552
++					    40000 1345
++					    45000 1178
++					    47000 1115
++					    49000 1040
++					    51000 993
++					    53000 926
++					    55000 859
++					    57000 799
++					    58000 779
++					    60000 688
++					    62000 673
++					    65000 642
++					    75000 423
++					    80000 391
++					    90000 280>;
++	};
++
++	/* NTC near the Wi-Fi part on ADC channel 6 */
++	wf_ntc: thermal-sensor-wf {
++		compatible = "generic-adc-thermal";
++		#thermal-sensor-cells = <0>;
++		io-channels = <&adc 6>;
++		io-channel-names = "sensor-channel";
++		temperature-lookup-table = <(-20000) 3523
++					    (-15000) 3412
++					    (-10000) 3296
++					    (-7000) 3205
++					    (-5000) 3120
++					    (-3000) 3076
++					    (-1000) 3018
++					    0 2992
++					    1000 2959
++					    3000 2894
++					    5000 2828
++					    8000 2717
++					    10000 2638
++					    15000 2396
++					    20000 2210
++					    25000 1976
++					    30000 1755
++					    35000 1552
++					    40000 1345
++					    45000 1178
++					    47000 1115
++					    49000 1040
++					    51000 993
++					    53000 926
++					    55000 859
++					    57000 799
++					    58000 779
++					    60000 688
++					    62000 673
++					    65000 642
++					    75000 423
++					    80000 391
++					    90000 280>;
++	};
++
++	/* Read on demand; the charger applies the battery temperature policy. */
++	thermal-zones {
++		battery_zone: battery-thermal {
++			thermal-sensors = <&battery_ntc>;
++		};
++
++		ap-thermal {
++			thermal-sensors = <&ap_ntc>;
++		};
++
++		wf-thermal {
++			thermal-sensors = <&wf_ntc>;
++		};
++	};
++
+ 	/* Maxwell WLBT (Wi-Fi/BT) core */
+ 	wlbt@120c0000 {
+ 		compatible = "samsung,scsc_wifibt";
+@@ -250,6 +410,10 @@ vmmc_sd: ldo35 {
+ 	};
+ };
+ 
++&adc {
++	status = "okay";
++};
++
+ &i2c_0 {
+ 	status = "okay";
+ 
+@@ -257,6 +421,8 @@ &i2c_0 {
+ 	fuel-gauge@3b {
+ 		compatible = "samsung,s2mu004-fuel-gauge";
+ 		reg = <0x3b>;
++		monitored-battery = <&battery>;
++		samsung,battery-thermal-zone = <&battery_zone>;
+ 	};
+ };
+ 
+@@ -267,6 +433,7 @@ &i2c_1 {
+ 	pmic@3d {
+ 		compatible = "samsung,s2mu004-pmic";
+ 		reg = <0x3d>;
++		monitored-battery = <&battery>;
+ 
+ 		rgb {
+ 			compatible = "samsung,s2mu004-rgb";
+diff --git a/arch/arm64/boot/dts/exynos/exynos7885.dtsi b/arch/arm64/boot/dts/exynos/exynos7885.dtsi
+index dcd4eafc0..9028e90e9 100644
+--- a/arch/arm64/boot/dts/exynos/exynos7885.dtsi
++++ b/arch/arm64/boot/dts/exynos/exynos7885.dtsi
+@@ -100,6 +100,7 @@ cpu0: cpu@100 {
+ 			#cooling-cells = <2>;
+ 			reg = <0x100>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpu_sleep_boot>;
+ 		};
+ 
+ 		cpu1: cpu@101 {
+@@ -112,6 +113,7 @@ cpu1: cpu@101 {
+ 			#cooling-cells = <2>;
+ 			reg = <0x101>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpu_sleep_boot>;
+ 		};
+ 
+ 		cpu2: cpu@102 {
+@@ -124,6 +126,7 @@ cpu2: cpu@102 {
+ 			#cooling-cells = <2>;
+ 			reg = <0x102>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpu_sleep_boot>;
+ 		};
+ 
+ 		cpu3: cpu@103 {
+@@ -136,6 +139,7 @@ cpu3: cpu@103 {
+ 			#cooling-cells = <2>;
+ 			reg = <0x103>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpu_sleep_boot>;
+ 		};
+ 
+ 		cpu4: cpu@200 {
+@@ -148,6 +152,7 @@ cpu4: cpu@200 {
+ 			#cooling-cells = <2>;
+ 			reg = <0x200>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpu_sleep>;
+ 		};
+ 
+ 		cpu5: cpu@201 {
+@@ -160,6 +165,7 @@ cpu5: cpu@201 {
+ 			#cooling-cells = <2>;
+ 			reg = <0x201>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpu_sleep>;
+ 		};
+ 
+ 		cpu6: cpu@0 {
+@@ -172,6 +178,7 @@ cpu6: cpu@0 {
+ 			#cooling-cells = <2>;
+ 			reg = <0x0>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpu_sleep>;
+ 		};
+ 
+ 		cpu7: cpu@1 {
+@@ -184,6 +191,35 @@ cpu7: cpu@1 {
+ 			#cooling-cells = <2>;
+ 			reg = <0x1>;
+ 			enable-method = "psci";
++			cpu-idle-states = <&cpu_sleep>;
++		};
++
++		/*
++		 * Core power down (downstream "c2"): PSCI CPU_SUSPEND with the
++		 * PMU local power request cleared by exynos7885-pmu. The tick
++		 * runs on the MCT local timers, which keep counting. Values
++		 * from the vendor device tree.
++		 */
++		idle-states {
++			entry-method = "psci";
++
++			cpu_sleep_boot: cpu-sleep-boot {
++				compatible = "arm,idle-state";
++				idle-state-name = "c2";
++				arm,psci-suspend-param = <0x10000>;
++				entry-latency-us = <35>;
++				exit-latency-us = <90>;
++				min-residency-us = <750>;
++			};
++
++			cpu_sleep: cpu-sleep {
++				compatible = "arm,idle-state";
++				idle-state-name = "c2";
++				arm,psci-suspend-param = <0x10000>;
++				entry-latency-us = <30>;
++				exit-latency-us = <75>;
++				min-residency-us = <3000>;
++			};
+ 		};
+ 	};
+ 
+@@ -420,6 +456,27 @@ tmu_cpu: tmu@10070000 {
+ 			#thermal-sensor-cells = <1>;
+ 		};
+ 
++		watchdog@10060000 {
++			compatible = "samsung,exynos7885-wdt";
++			reg = <0x10060000 0x100>;
++			interrupts = <GIC_SPI 233 IRQ_TYPE_LEVEL_HIGH>;
++			/* downstream: GATE_WDT_CLUSTER1 (CMU_PERI 0x20b8) */
++			clocks = <&cmu_peri CLK_GOUT_WDT1_PCLK>, <&oscclk>;
++			clock-names = "watchdog", "watchdog_src";
++			timeout-sec = <30>;
++			samsung,syscon-phandle = <&pmu_system_controller>;
++		};
++
++		adc: adc@120a0000 {
++			compatible = "samsung,exynos7885-adc";
++			reg = <0x120a0000 0x100>;
++			interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&cmu_core CLK_GOUT_ADC_PCLK_S0>;
++			clock-names = "adc";
++			#io-channel-cells = <1>;
++			status = "disabled";
++		};
++
+ 		gic: interrupt-controller@12301000 {
+ 			compatible = "arm,gic-400";
+ 			#interrupt-cells = <3>;
+@@ -432,6 +489,33 @@ gic: interrupt-controller@12301000 {
+ 			interrupts = <GIC_PPI 9 (GIC_CPU_MASK_SIMPLE(8) | IRQ_TYPE_LEVEL_HIGH)>;
+ 		};
+ 
++		/*
++		 * Multi-core timer in the always-on domain. Its per-CPU local
++		 * timers drive the tick (as on the vendor kernel): unlike the
++		 * arch timer they keep running while a core is powered down
++		 * in cpuidle, and their interrupts wake the core.
++		 */
++		timer@10040000 {
++			compatible = "samsung,exynos7885-mct",
++				     "samsung,exynos4210-mct";
++			reg = <0x10040000 0x800>;
++			interrupts = <GIC_SPI 234 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 235 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 236 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 237 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 238 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 239 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 240 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 241 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 242 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 243 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 244 IRQ_TYPE_LEVEL_HIGH>,
++				     <GIC_SPI 245 IRQ_TYPE_LEVEL_HIGH>;
++			clocks = <&oscclk>, <&cmu_peri CLK_GOUT_MCT_PCLK>;
++			clock-names = "fin_pll", "mct";
++			samsung,local-timers-tick;
++		};
++
+ 		cmu_peri: clock-controller@10010000 {
+ 			compatible = "samsung,exynos7885-cmu-peri";
+ 			reg = <0x10010000 0x8000>;
+diff --git a/drivers/clk/samsung/clk-exynos7885.c b/drivers/clk/samsung/clk-exynos7885.c
+index 6bde2437b..2b31cbd3a 100644
+--- a/drivers/clk/samsung/clk-exynos7885.c
++++ b/drivers/clk/samsung/clk-exynos7885.c
+@@ -17,7 +17,7 @@
+ 
+ /* NOTE: Must be equal to the last clock ID increased by one */
+ #define CLKS_NR_TOP			(CLK_MOUT_SHARED1_PLL + 1)
+-#define CLKS_NR_CORE			(CLK_GOUT_TREX_P_CORE_PCLK_P_CORE + 1)
++#define CLKS_NR_CORE			(CLK_GOUT_ADC_PCLK_S1 + 1)
+ #define CLKS_NR_PERI			(CLK_GOUT_WDT1_PCLK + 1)
+ #define CLKS_NR_FSYS			(CLK_FSYS_USB30DRD_REF_CLK + 1)
+ 
+@@ -599,6 +599,8 @@ CLK_OF_DECLARE(exynos7885_cmu_peri, "samsung,exynos7885-cmu-peri",
+ #define CLK_CON_GAT_GOUT_CORE_TREX_P_CORE_CCLK_P_CORE	0x216c
+ #define CLK_CON_GAT_GOUT_CORE_TREX_P_CORE_PCLK		0x2170
+ #define CLK_CON_GAT_GOUT_CORE_TREX_P_CORE_PCLK_P_CORE	0x2174
++#define CLK_CON_GAT_GOUT_CORE_ADC_PCLK_S0		0x2178
++#define CLK_CON_GAT_GOUT_CORE_ADC_PCLK_S1		0x217c
+ 
+ static const unsigned long core_clk_regs[] __initconst = {
+ 	PLL_CON0_MUX_CLKCMU_CORE_BUS_USER,
+@@ -615,6 +617,8 @@ static const unsigned long core_clk_regs[] __initconst = {
+ 	CLK_CON_GAT_GOUT_CORE_TREX_P_CORE_CCLK_P_CORE,
+ 	CLK_CON_GAT_GOUT_CORE_TREX_P_CORE_PCLK,
+ 	CLK_CON_GAT_GOUT_CORE_TREX_P_CORE_PCLK_P_CORE,
++	CLK_CON_GAT_GOUT_CORE_ADC_PCLK_S0,
++	CLK_CON_GAT_GOUT_CORE_ADC_PCLK_S1,
+ };
+ 
+ /* List of parent clocks for Muxes in CMU_CORE */
+@@ -667,6 +671,11 @@ static const struct samsung_gate_clock core_gate_clks[] __initconst = {
+ 	GATE(CLK_GOUT_TREX_P_CORE_PCLK_P_CORE, "gout_trex_p_core_pclk_p_core",
+ 	     "dout_core_busp", CLK_CON_GAT_GOUT_CORE_TREX_P_CORE_PCLK_P_CORE, 21,
+ 	     CLK_IS_CRITICAL, 0),
++	/* general purpose ADC (thermistors), two APB ports */
++	GATE(CLK_GOUT_ADC_PCLK_S0, "gout_adc_pclk_s0", "dout_core_busp",
++	     CLK_CON_GAT_GOUT_CORE_ADC_PCLK_S0, 21, 0, 0),
++	GATE(CLK_GOUT_ADC_PCLK_S1, "gout_adc_pclk_s1", "dout_core_busp",
++	     CLK_CON_GAT_GOUT_CORE_ADC_PCLK_S1, 21, 0, 0),
+ };
+ 
+ static const struct samsung_cmu_info core_cmu_info __initconst = {
+diff --git a/drivers/clocksource/exynos_mct.c b/drivers/clocksource/exynos_mct.c
+index aee3d88ad..bdd24c0ba 100644
+--- a/drivers/clocksource/exynos_mct.c
++++ b/drivers/clocksource/exynos_mct.c
+@@ -77,6 +77,7 @@ enum {
+ static void __iomem *reg_base;
+ static unsigned long clk_rate;
+ static unsigned int mct_int_type;
++static int mct_tick_rating = MCT_CLKEVENTS_RATING;
+ static int mct_irqs[MCT_NR_IRQS];
+ 
+ struct mct_clock_event_device {
+@@ -255,7 +256,9 @@ static int __init exynos4_clocksource_init(bool frc_shared)
+ 	if (clocksource_register_hz(&mct_frc, clk_rate))
+ 		panic("%s: can't register clocksource\n", mct_frc.name);
+ 
+-	sched_clock_register(exynos4_read_sched_clock, 32, clk_rate);
++	/* the 64-bit arch counter is the better sched_clock on arm64 */
++	if (IS_ENABLED(CONFIG_ARM))
++		sched_clock_register(exynos4_read_sched_clock, 32, clk_rate);
+ 
+ 	return 0;
+ }
+@@ -470,7 +473,7 @@ static int exynos4_mct_starting_cpu(unsigned int cpu)
+ 	evt->tick_resume = set_state_shutdown;
+ 	evt->features = CLOCK_EVT_FEAT_PERIODIC | CLOCK_EVT_FEAT_ONESHOT |
+ 			CLOCK_EVT_FEAT_PERCPU;
+-	evt->rating = MCT_CLKEVENTS_RATING;
++	evt->rating = mct_tick_rating;
+ 
+ 	exynos4_mct_write(TICK_BASE_CNT, mevt->base + MCT_L_TCNTB_OFFSET);
+ 
+@@ -667,6 +670,13 @@ static int __init mct_init_dt(struct device_node *np, unsigned int int_type)
+ 			local_idx[i] = i;
+ 	}
+ 
++	/*
++	 * Where the arch timer stops in cpuidle core power down, the local
++	 * timers (always on) are the better per-CPU tick: no broadcast needed.
++	 */
++	if (of_property_read_bool(np, "samsung,local-timers-tick"))
++		mct_tick_rating = 500;
++
+ 	ret = exynos4_timer_resources(np);
+ 	if (ret)
+ 		return ret;
+diff --git a/drivers/firmware/arm/psci/psci.c b/drivers/firmware/arm/psci/psci.c
+index 01b1ea6a1..856ad79a2 100644
+--- a/drivers/firmware/arm/psci/psci.c
++++ b/drivers/firmware/arm/psci/psci.c
+@@ -173,12 +173,44 @@ int psci_set_osi_mode(bool enable)
+ 	return psci_to_linux_errno(err);
+ }
+ 
++/*
++ * CPU_SUSPEND through SMC with every general purpose register but the frame
++ * pointer treated as clobbered. The Samsung Exynos 7885 EL3 monitor, when it
++ * denies a power down (an interrupt arrived on the way down), returns with
++ * x19-x28 overwritten, against the SMC calling convention; a C caller up the
++ * stack then crashes on its own registers.
++ */
++static __always_inline unsigned long
++__invoke_psci_suspend_smc(unsigned long function_id, unsigned long arg0,
++			  unsigned long arg1)
++{
++	register unsigned long x0 asm("x0") = function_id;
++	register unsigned long x1 asm("x1") = arg0;
++	register unsigned long x2 asm("x2") = arg1;
++	register unsigned long x3 asm("x3") = 0;
++
++	asm volatile("smc #0"
++		     : "+r" (x0), "+r" (x1), "+r" (x2), "+r" (x3)
++		     :
++		     : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11",
++		       "x12", "x13", "x14", "x15", "x16", "x17",
++#ifndef CONFIG_SHADOW_CALL_STACK
++		       "x18",
++#endif
++		       "x19", "x20", "x21", "x22", "x23", "x24", "x25",
++		       "x26", "x27", "x28", "x30", "cc", "memory");
++	return x0;
++}
++
+ static __always_inline int
+ __psci_cpu_suspend(u32 fn, u32 state, unsigned long entry_point)
+ {
+ 	int err;
+ 
+-	err = invoke_psci_fn(fn, state, entry_point, 0);
++	if (IS_ENABLED(CONFIG_ARM64) && psci_conduit == SMCCC_CONDUIT_SMC)
++		err = __invoke_psci_suspend_smc(fn, state, entry_point);
++	else
++		err = invoke_psci_fn(fn, state, entry_point, 0);
+ 	return psci_to_linux_errno(err);
+ }
+ 
+diff --git a/drivers/iio/adc/exynos_adc.c b/drivers/iio/adc/exynos_adc.c
+index c1a0061b1..b58be2664 100644
+--- a/drivers/iio/adc/exynos_adc.c
++++ b/drivers/iio/adc/exynos_adc.c
+@@ -46,6 +46,9 @@
+ #define ADC_V2_INT_ST(x)	((x) + 0x14)
+ #define ADC_V2_VER(x)		((x) + 0x20)
+ 
++/* Exynos7885 ADC: the result moved to 0x08 (bit 31 is a valid flag) */
++#define ADC_7885_DAT(x)		((x) + 0x08)
++
+ /* Bit definitions for ADC_V1 */
+ #define ADC_V1_CON_RES		(1u << 16)
+ #define ADC_V1_CON_PRSCEN	(1u << 14)
+@@ -70,6 +73,7 @@
+ 
+ /* Bit definitions for ADC_V2 */
+ #define ADC_V2_CON1_SOFT_RESET	(1u << 2)
++#define ADC_V2_CON1_SOFT_NON_RESET	(1u << 1)
+ 
+ #define ADC_V2_CON2_OSEL	(1u << 10)
+ #define ADC_V2_CON2_ESEL	(1u << 9)
+@@ -78,6 +82,7 @@
+ #define ADC_V2_CON2_ACH_SEL(x)	(((x) & 0xF) << 0)
+ #define ADC_V2_CON2_ACH_MASK	0xF
+ 
++#define MAX_ADC_7885_CHANNELS		12
+ #define MAX_ADC_V2_CHANNELS		10
+ #define MAX_ADC_V1_CHANNELS		8
+ #define MAX_EXYNOS3250_ADC_CHANNELS	2
+@@ -128,11 +133,15 @@ struct exynos_adc_data {
+ 	bool needs_adc_phy;
+ 	int phy_offset;
+ 	u32 mask;
++	/* channels without a scale; the default is exynos_adc_iio_channels */
++	const struct iio_chan_spec *channels;
+ 
+ 	void (*init_hw)(struct exynos_adc *info);
+ 	void (*exit_hw)(struct exynos_adc *info);
+ 	void (*clear_irq)(struct exynos_adc *info);
+ 	void (*start_conv)(struct exynos_adc *info, unsigned long addr);
++	/* the default reads ADC_V1_DATX */
++	u32 (*read_data)(struct exynos_adc *info);
+ };
+ 
+ static void exynos_adc_unprepare_clk(struct exynos_adc *info)
+@@ -397,6 +406,71 @@ static const struct exynos_adc_data exynos7_adc_data = {
+ 	.start_conv	= exynos_adc_v2_start_conv,
+ };
+ 
++static void exynos_adc_exynos7885_init_hw(struct exynos_adc *info)
++{
++	/* pulse the soft reset: the block stays in reset until it is released */
++	writel(ADC_V2_CON1_SOFT_RESET, ADC_V2_CON1(info->regs));
++	writel(ADC_V2_CON1_SOFT_NON_RESET, ADC_V2_CON1(info->regs));
++
++	/* longer conversion time, single channel, 12 bit */
++	writel(ADC_V2_CON2_C_TIME(6), ADC_V2_CON2(info->regs));
++
++	writel(1, ADC_V2_INT_EN(info->regs));
++}
++
++static void exynos_adc_exynos7885_exit_hw(struct exynos_adc *info)
++{
++	writel(0, ADC_V2_INT_EN(info->regs));
++	exynos_adc_v2_exit_hw(info);
++}
++
++static u32 exynos_adc_exynos7885_read_data(struct exynos_adc *info)
++{
++	return readl(ADC_7885_DAT(info->regs));
++}
++
++/*
++ * The thermistor dividers of the Exynos7885 boards are described as tables
++ * of raw codes, and the reference of the converter is not a regulator that
++ * the kernel controls: the channels report raw values only, so a consumer
++ * reading the processed value gets the raw code.
++ */
++#define ADC_RAW_CHANNEL(_index, _id) {			\
++	.type = IIO_VOLTAGE,				\
++	.indexed = 1,					\
++	.channel = _index,				\
++	.address = _index,				\
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW),	\
++	.datasheet_name = _id,				\
++}
++
++static const struct iio_chan_spec exynos7885_adc_iio_channels[] = {
++	ADC_RAW_CHANNEL(0, "adc0"),
++	ADC_RAW_CHANNEL(1, "adc1"),
++	ADC_RAW_CHANNEL(2, "adc2"),
++	ADC_RAW_CHANNEL(3, "adc3"),
++	ADC_RAW_CHANNEL(4, "adc4"),
++	ADC_RAW_CHANNEL(5, "adc5"),
++	ADC_RAW_CHANNEL(6, "adc6"),
++	ADC_RAW_CHANNEL(7, "adc7"),
++	ADC_RAW_CHANNEL(8, "adc8"),
++	ADC_RAW_CHANNEL(9, "adc9"),
++	ADC_RAW_CHANNEL(10, "adc10"),
++	ADC_RAW_CHANNEL(11, "adc11"),
++};
++
++static const struct exynos_adc_data exynos7885_adc_data = {
++	.num_channels	= MAX_ADC_7885_CHANNELS,
++	.mask		= ADC_DATX_MASK, /* 12 bit ADC resolution */
++	.channels	= exynos7885_adc_iio_channels,
++
++	.init_hw	= exynos_adc_exynos7885_init_hw,
++	.exit_hw	= exynos_adc_exynos7885_exit_hw,
++	.clear_irq	= exynos_adc_v2_clear_irq,
++	.start_conv	= exynos_adc_v2_start_conv,
++	.read_data	= exynos_adc_exynos7885_read_data,
++};
++
+ static const struct of_device_id exynos_adc_match[] = {
+ 	{
+ 		.compatible = "samsung,s3c6410-adc",
+@@ -419,6 +493,9 @@ static const struct of_device_id exynos_adc_match[] = {
+ 	}, {
+ 		.compatible = "samsung,exynos7-adc",
+ 		.data = &exynos7_adc_data,
++	}, {
++		.compatible = "samsung,exynos7885-adc",
++		.data = &exynos7885_adc_data,
+ 	},
+ 	{ }
+ };
+@@ -487,7 +564,10 @@ static irqreturn_t exynos_adc_isr(int irq, void *dev_id)
+ 	u32 mask = info->data->mask;
+ 
+ 	/* Read value */
+-	info->value = readl(ADC_V1_DATX(info->regs)) & mask;
++	if (info->data->read_data)
++		info->value = info->data->read_data(info) & mask;
++	else
++		info->value = readl(ADC_V1_DATX(info->regs)) & mask;
+ 
+ 	/* clear irq */
+ 	if (info->data->clear_irq)
+@@ -611,7 +691,7 @@ static int exynos_adc_probe(struct platform_device *pdev)
+ 	indio_dev->name = dev_name(dev);
+ 	indio_dev->info = &exynos_adc_iio_info;
+ 	indio_dev->modes = INDIO_DIRECT_MODE;
+-	indio_dev->channels = exynos_adc_iio_channels;
++	indio_dev->channels = info->data->channels ?: exynos_adc_iio_channels;
+ 	indio_dev->num_channels = info->data->num_channels;
+ 
+ 	mutex_init(&info->lock);
+diff --git a/drivers/leds/rgb/leds-s2mu004-rgb.c b/drivers/leds/rgb/leds-s2mu004-rgb.c
+index 5a232f254..3dd5d08c2 100755
+--- a/drivers/leds/rgb/leds-s2mu004-rgb.c
++++ b/drivers/leds/rgb/leds-s2mu004-rgb.c
+@@ -2,13 +2,18 @@
+ /*
+  * RGB notification LED driver for the Samsung S2MU004 IF PMIC.
+  *
+- * Simple multicolor LED: three channels (R, G, B) on LED1..LED3 with
+- * 8-bit current and a 2-bit per-channel enable (1 = always on).
++ * Three channels (R, G, B) on LED1..LED3 with 8-bit current, a 2-bit
++ * per-channel mode (off, always on, blink), ramp-up/ramp-down times and
++ * on/off blink durations. Hardware patterns are exposed through the
++ * standard LED pattern trigger and hardware blink through blink_set().
+  */
+ 
+ #include <linux/container_of.h>
+ #include <linux/led-class-multicolor.h>
++#include <linux/math.h>
++#include <linux/minmax.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/regmap.h>
+@@ -20,32 +25,305 @@ struct s2mu004_rgb {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct led_classdev_mc mc;
++	struct mutex lock;
++	u8 ramp_up;
++	u8 ramp_dn;
++	u8 stay_hi;
++	u8 stay_lo;
+ };
+ 
+-static int s2mu004_rgb_brightness_set(struct led_classdev *cdev,
+-				      enum led_brightness value)
++static struct s2mu004_rgb *to_s2mu004_rgb(struct led_classdev *cdev)
+ {
+-	struct led_classdev_mc *mc = container_of(cdev, struct led_classdev_mc,
+-						  led_cdev);
+-	struct s2mu004_rgb *rgb = container_of(mc, struct s2mu004_rgb, mc);
+-	int i, ret;
++	return container_of(container_of(cdev, struct led_classdev_mc, led_cdev),
++			    struct s2mu004_rgb, mc);
++}
++
++/* Timing values in milliseconds, indexed by the 4-bit register fields. */
++static const u32 s2mu004_rgb_lut_ramp[] = {
++	0, 100, 200, 300, 400, 500, 600, 700,
++	800, 900, 1000, 1100, 1200, 1300, 1400, 1500,
++};
++
++static const u32 s2mu004_rgb_lut_stay_hi[] = {
++	100, 200, 300, 400, 500, 750, 1000, 1250,
++	1500, 1750, 2000, 2250, 2500, 2750, 3000, 3250,
++};
++
++static const u32 s2mu004_rgb_lut_stay_lo[] = {
++	0, 500, 1000, 1500, 2000, 2500, 3000, 3500,
++	4000, 4500, 5000, 6000, 7000, 8000, 10000, 12000,
++};
++
++static int s2mu004_rgb_lut_get_closest(const u32 *lut, size_t len,
++				       u32 duration)
++{
++	u32 closest_distance = abs(duration - lut[0]);
++	size_t closest_index = 0;
++	int lo = 0, hi = len - 1;
+ 
+-	led_mc_calc_color_components(&rgb->mc, value);
++	if (len >= 2 && duration > lut[len - 1] +
++	    (lut[len - 1] - lut[len - 2]) / 2)
++		return -EINVAL;
++
++	while (lo <= hi) {
++		int mid = lo + (hi - lo) / 2;
++
++		if (duration < lut[mid])
++			hi = mid - 1;
++		else
++			lo = mid + 1;
++
++		if (abs(duration - lut[mid]) < closest_distance) {
++			closest_distance = abs(duration - lut[mid]);
++			closest_index = mid;
++		}
++	}
++
++	return closest_index;
++}
++
++/* Program all channels from subled_info and the current timing state. */
++static int s2mu004_rgb_apply(struct s2mu004_rgb *rgb, bool blink)
++{
++	unsigned int ramp = S2MU004_LED_RAMP_UP(rgb->ramp_up) |
++			    S2MU004_LED_RAMP_DN(rgb->ramp_dn);
++	unsigned int dur = S2MU004_LED_STAY_HI(rgb->stay_hi) |
++			   S2MU004_LED_STAY_LO(rgb->stay_lo);
++	unsigned int en = 0, en_mask = 0;
++	int i, ret;
+ 
+ 	for (i = 0; i < rgb->mc.num_colors; i++) {
+ 		unsigned int br = rgb->mc.subled_info[i].brightness;
+-		unsigned int shift = (4 - i - 1) * 2;
+ 
+-		ret = regmap_write(rgb->regmap, S2MU004_REG_LED1_CURRENT + i, br);
++		ret = regmap_write(rgb->regmap,
++				   S2MU004_REG_LED1_CURRENT + i, br);
++		if (ret)
++			return ret;
++		ret = regmap_write(rgb->regmap, S2MU004_LED_RAMP(i), ramp);
++		if (ret)
++			return ret;
++		ret = regmap_write(rgb->regmap, S2MU004_LED_DUR(i), dur);
++		if (ret)
++			return ret;
++
++		en_mask |= S2MU004_LED_EN_MASK(i);
++		if (br) {
++			en |= blink ? S2MU004_LED_EN_BLINK(i) :
++				      S2MU004_LED_EN_ON(i);
++		}
++	}
++
++	return regmap_update_bits(rgb->regmap, S2MU004_REG_LED_EN,
++				  en_mask, en);
++}
++
++static int s2mu004_rgb_off(struct s2mu004_rgb *rgb)
++{
++	unsigned int en_mask = 0;
++	int i, ret;
++
++	rgb->ramp_up = 0;
++	rgb->ramp_dn = 0;
++	rgb->stay_hi = 0;
++	rgb->stay_lo = 0;
++
++	for (i = 0; i < rgb->mc.num_colors; i++) {
++		en_mask |= S2MU004_LED_EN_MASK(i);
++		ret = regmap_write(rgb->regmap, S2MU004_LED_RAMP(i), 0);
+ 		if (ret)
+ 			return ret;
+-		ret = regmap_update_bits(rgb->regmap, S2MU004_REG_LED_EN,
+-					 3 << shift, br ? 1 << shift : 0);
++		ret = regmap_write(rgb->regmap, S2MU004_LED_DUR(i), 0);
+ 		if (ret)
+ 			return ret;
+ 	}
+ 
++	return regmap_update_bits(rgb->regmap, S2MU004_REG_LED_EN,
++				  en_mask, 0);
++}
++
++static int s2mu004_rgb_brightness_set(struct led_classdev *cdev,
++				      enum led_brightness value)
++{
++	struct s2mu004_rgb *rgb = to_s2mu004_rgb(cdev);
++	int ret;
++
++	mutex_lock(&rgb->lock);
++
++	if (!value) {
++		ret = s2mu004_rgb_off(rgb);
++	} else {
++		rgb->ramp_up = 0;
++		rgb->ramp_dn = 0;
++		rgb->stay_hi = 0;
++		rgb->stay_lo = 0;
++		led_mc_calc_color_components(&rgb->mc, value);
++		ret = s2mu004_rgb_apply(rgb, false);
++	}
++
++	mutex_unlock(&rgb->lock);
++
++	return ret;
++}
++
++static int s2mu004_rgb_blink_set(struct led_classdev *cdev,
++				 unsigned long *delay_on,
++				 unsigned long *delay_off)
++{
++	struct s2mu004_rgb *rgb = to_s2mu004_rgb(cdev);
++	unsigned int brightness;
++	int hi, lo, ret;
++
++	if (!*delay_on && !*delay_off) {
++		*delay_on = 500;
++		*delay_off = 500;
++	}
++	if (!*delay_on) {
++		ret = s2mu004_rgb_brightness_set(cdev, LED_OFF);
++		return ret;
++	}
++
++	brightness = cdev->brightness ?: cdev->blink_brightness ?: cdev->max_brightness;
++
++	if (!*delay_off) {
++		mutex_lock(&rgb->lock);
++		rgb->ramp_up = 0;
++		rgb->ramp_dn = 0;
++		rgb->stay_hi = 0;
++		rgb->stay_lo = 0;
++		led_mc_calc_color_components(&rgb->mc, brightness);
++		ret = s2mu004_rgb_apply(rgb, false);
++		mutex_unlock(&rgb->lock);
++		return ret;
++	}
++
++	hi = s2mu004_rgb_lut_get_closest(s2mu004_rgb_lut_stay_hi,
++					 ARRAY_SIZE(s2mu004_rgb_lut_stay_hi),
++					 *delay_on);
++	lo = s2mu004_rgb_lut_get_closest(s2mu004_rgb_lut_stay_lo,
++					 ARRAY_SIZE(s2mu004_rgb_lut_stay_lo),
++					 *delay_off);
++	if (hi < 0 || lo < 0 || !lo)
++		return -EOPNOTSUPP;
++
++	mutex_lock(&rgb->lock);
++	rgb->ramp_up = 0;
++	rgb->ramp_dn = 0;
++	rgb->stay_hi = hi;
++	rgb->stay_lo = lo;
++	led_mc_calc_color_components(&rgb->mc, brightness);
++	ret = s2mu004_rgb_apply(rgb, true);
++	if (!ret) {
++		*delay_on = s2mu004_rgb_lut_stay_hi[hi];
++		*delay_off = s2mu004_rgb_lut_stay_lo[lo];
++	}
++	mutex_unlock(&rgb->lock);
++
++	return ret;
++}
++
++static int s2mu004_rgb_pattern_set(struct led_classdev *cdev,
++				   struct led_pattern *pattern, u32 len,
++				   int repeat)
++{
++	struct s2mu004_rgb *rgb = to_s2mu004_rgb(cdev);
++	u32 time_hi = 0, time_lo = 0;
++	int brightness_peak = 0;
++	bool ramp_up_en = false, ramp_dn_en = false;
++	int ret;
++
++	/* Only indefinitely looping patterns are supported. */
++	if (repeat != -1)
++		return -EINVAL;
++	if (len < 2)
++		return -EINVAL;
++
++	for (u32 i = 0; i < len; i++) {
++		int brightness = pattern[i].brightness;
++		u32 delta_t = pattern[i].delta_t;
++
++		if (brightness) {
++			if (brightness_peak && brightness_peak != brightness)
++				return -EINVAL;
++			brightness_peak = brightness;
++			time_hi += delta_t;
++			ramp_dn_en = !!delta_t;
++		} else {
++			time_lo += delta_t;
++			ramp_up_en = !!delta_t;
++		}
++	}
++
++	mutex_lock(&rgb->lock);
++
++	rgb->ramp_up = 0;
++	rgb->ramp_dn = 0;
++
++	if (ramp_up_en) {
++		ret = s2mu004_rgb_lut_get_closest(s2mu004_rgb_lut_ramp,
++						  ARRAY_SIZE(s2mu004_rgb_lut_ramp),
++						  time_hi / 3);
++		if (ret < 0)
++			goto err;
++		rgb->ramp_up = ret;
++	}
++	if (ramp_dn_en) {
++		ret = s2mu004_rgb_lut_get_closest(s2mu004_rgb_lut_ramp,
++						  ARRAY_SIZE(s2mu004_rgb_lut_ramp),
++						  time_hi / 3);
++		if (ret < 0)
++			goto err;
++		rgb->ramp_dn = ret;
++	}
++
++	time_hi -= min(time_hi, s2mu004_rgb_lut_ramp[rgb->ramp_up]);
++	time_hi -= min(time_hi, s2mu004_rgb_lut_ramp[rgb->ramp_dn]);
++
++	ret = s2mu004_rgb_lut_get_closest(s2mu004_rgb_lut_stay_hi,
++					  ARRAY_SIZE(s2mu004_rgb_lut_stay_hi),
++					  time_hi);
++	if (ret < 0)
++		goto err;
++	rgb->stay_hi = ret;
++
++	if (time_lo) {
++		ret = s2mu004_rgb_lut_get_closest(s2mu004_rgb_lut_stay_lo,
++						  ARRAY_SIZE(s2mu004_rgb_lut_stay_lo),
++						  time_lo);
++		if (ret < 0)
++			goto err;
++		rgb->stay_lo = ret;
++	} else {
++		rgb->stay_lo = 0;
++	}
++
++	led_mc_calc_color_components(&rgb->mc, brightness_peak);
++	ret = s2mu004_rgb_apply(rgb, rgb->stay_lo || rgb->ramp_up ||
++			     rgb->ramp_dn);
++	if (ret)
++		goto err;
++
++	mutex_unlock(&rgb->lock);
+ 	return 0;
++
++err:
++	rgb->ramp_up = 0;
++	rgb->ramp_dn = 0;
++	rgb->stay_hi = 0;
++	rgb->stay_lo = 0;
++	mutex_unlock(&rgb->lock);
++	return ret;
++}
++
++static int s2mu004_rgb_pattern_clear(struct led_classdev *cdev)
++{
++	struct s2mu004_rgb *rgb = to_s2mu004_rgb(cdev);
++	int ret;
++
++	mutex_lock(&rgb->lock);
++	ret = s2mu004_rgb_off(rgb);
++	mutex_unlock(&rgb->lock);
++
++	return ret;
+ }
+ 
+ static const struct mc_subled s2mu004_rgb_subled_info[] = {
+@@ -72,6 +350,10 @@ static int s2mu004_rgb_probe(struct platform_device *pdev)
+ 	rgb->dev = dev;
+ 	rgb->regmap = pmic->regmap_pmic;
+ 
++	ret = devm_mutex_init(dev, &rgb->lock);
++	if (ret)
++		return ret;
++
+ 	rgb->mc.num_colors = ARRAY_SIZE(s2mu004_rgb_subled_info);
+ 	rgb->mc.subled_info = devm_kmemdup(dev, s2mu004_rgb_subled_info,
+ 					   sizeof(s2mu004_rgb_subled_info),
+@@ -81,6 +363,14 @@ static int s2mu004_rgb_probe(struct platform_device *pdev)
+ 
+ 	rgb->mc.led_cdev.max_brightness = 255;
+ 	rgb->mc.led_cdev.brightness_set_blocking = s2mu004_rgb_brightness_set;
++	rgb->mc.led_cdev.blink_set = s2mu004_rgb_blink_set;
++	rgb->mc.led_cdev.pattern_set = s2mu004_rgb_pattern_set;
++	rgb->mc.led_cdev.pattern_clear = s2mu004_rgb_pattern_clear;
++
++	/* Leave the LED dark until userspace configures a trigger/color. */
++	mutex_lock(&rgb->lock);
++	s2mu004_rgb_off(rgb);
++	mutex_unlock(&rgb->lock);
+ 
+ 	init_data.devicename = "s2mu004";
+ 	init_data.default_label = "rgb";
+diff --git a/drivers/net/wireless/scsc/cfg80211_ops.c b/drivers/net/wireless/scsc/cfg80211_ops.c
+index 44ba21b8d..3537f9c2b 100755
+--- a/drivers/net/wireless/scsc/cfg80211_ops.c
++++ b/drivers/net/wireless/scsc/cfg80211_ops.c
+@@ -92,7 +92,15 @@ struct net_device *slsi_add_ virtual_intf(struct wiphy        *wiphy,
+ 		SLSI_ERR(sdev, "MHS is active. cannot add new interface\n");
+ 		return ERR_PTR(-EOPNOTSUPP);
+ 	}
++	/*
++	 * slsi_dynamic_interface_create() calls register_netdevice(), which
++	 * triggers cfg80211_netdev_notifier_call() and that takes the wiphy
++	 * mutex itself.  cfg80211 calls this op with the wiphy mutex held, so
++	 * drop it around registration to avoid a self-deadlock.
++	 */
++	wiphy_unlock(wiphy);
+ 	dev = slsi_dynamic_interface_create(wiphy, name, type, params);
++	wiphy_lock(wiphy);
+ 	if (!dev)
+ 		goto exit_with_error;
+ 	ndev_vif = netdev_priv(dev);
+@@ -124,7 +132,15 @@ int slsi_del_virtual_intf(struct wiphy *wiphy, struct net_device *dev)
+ 	SLSI_NET_DBG1(dev, SLSI_CFG80211, "Dev name:%s\n", dev->name);
+ 
+ 	slsi_stop_net_dev(sdev, dev);
++	/*
++	 * unregister_netdevice() triggers cfg80211_netdev_notifier_call(),
++	 * which takes the wiphy mutex that cfg80211 already holds around this
++	 * op.  Release it while unregistering (same pattern as
++	 * nl80211_del_interface()).
++	 */
++	wiphy_unlock(wiphy);
+ 	slsi_netif_remove_rtlnl_locked(sdev, dev);
++	wiphy_lock(wiphy);
+ 	SLSI_MUTEX_LOCK(sdev->netdev_add_remove_mutex);
+ 	if (dev == sdev->netdev_ap)
+ 		rcu_assign_pointer(sdev->netdev_ap, NULL);
+diff --git a/drivers/power/supply/s2mu004-charger.c b/drivers/power/supply/s2mu004-charger.c
+index 51e60b0d6..3c04cfe28 100755
+--- a/drivers/power/supply/s2mu004-charger.c
++++ b/drivers/power/supply/s2mu004-charger.c
+@@ -2,15 +2,16 @@
+ /*
+  * Charger driver for the Samsung S2MU004 IF PMIC.
+  *
+- * Minimal mainline driver: configures safe charge parameters, reads the
+- * MUIC BC1.2 result and charger status periodically, and reports a USB
+- * power supply. No interrupts or OTG yet.
++ * Reads the MUIC BC1.2 result, sets safe charge parameters and implements the
++ * charging policy: battery temperature zones, charge-control thresholds from
++ * the monitored battery and charger status/health/fault reporting.
+  */
+ 
+ #include <linux/bitfield.h>
+ #include <linux/devm-helpers.h>
+ #include <linux/delay.h>
+ #include <linux/jiffies.h>
++#include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/of.h>
+@@ -22,8 +23,26 @@
+ #include <linux/mfd/samsung/core.h>
+ #include <linux/mfd/samsung/s2mu004.h>
+ 
+-#define S2MU004_POLL_MS		2000
+-#define S2MU004_FLOAT_UV	4350000
++#define S2MU004_POLL_MS			2000
++#define S2MU004_BATTERY_NAME		"s2mu004-fuel-gauge"
++#define S2MU004_FLOAT_MV_DEFAULT	4350
++#define S2MU004_FLOAT_MV_REDUCED	4150
++#define S2MU004_WARM_CURRENT_MA		1250
++#define S2MU004_COOL_CURRENT_MA		850
++#define S2MU004_TOPOFF1_MA		350
++#define S2MU004_TOPOFF2_MA		175
++
++/* Below this temperature charging stops until it rises again (vendor 2nd block) */
++#define S2MU004_TEMP_COLD_BLOCK		50	/* 5.0 degC */
++#define S2MU004_TEMP_COLD_RECOVER	100	/* 10.0 degC */
++
++enum s2mu004_zone {
++	S2MU004_ZONE_NORMAL,
++	S2MU004_ZONE_COOL,
++	S2MU004_ZONE_WARM,
++	S2MU004_ZONE_COLD,
++	S2MU004_ZONE_HOT,
++};
+ 
+ struct s2mu004_chgr {
+ 	struct device *dev;
+@@ -35,10 +54,33 @@ struct s2mu004_chgr {
+ 	int vbus;
+ 	int usb_type;
+ 	int status;
++	int health;
+ 	int input_ma;
+ 	int charge_ma;
++	int float_mv;
++	bool present;
++	bool mode_charging;
+ 	unsigned long last_rescan;
+ 	unsigned int rescan_count;
++
++	/* battery data from the monitored simple-battery node */
++	int float_mv_default;
++	int float_mv_reduced;
++	int warm_ma;
++	int cool_ma;
++	int topoff1_ma;
++	int topoff2_ma;
++	bool temp_limits;
++	int temp_min;		/* tenths of degC */
++	int temp_max;
++	int temp_alert_min;
++	int temp_alert_max;
++	enum s2mu004_zone zone;
++	bool threshold_hold;
++};
++
++static const char * const s2mu004_chgr_supplicants[] = {
++	S2MU004_BATTERY_NAME,
+ };
+ 
+ static int s2mu004_set_input(struct s2mu004_chgr *priv, int ma)
+@@ -73,6 +115,38 @@ static int s2mu004_set_charge(struct s2mu004_chgr *priv, int ma)
+ 				  S2MU004_FAST_CHG_CURR_MASK, val);
+ }
+ 
++static int s2mu004_set_float(struct s2mu004_chgr *priv, int mv)
++{
++	unsigned int val;
++
++	val = clamp((mv - 3900) / 10, 0, 63);
++	priv->float_mv = mv;
++
++	return regmap_update_bits(priv->regmap, S2MU004_REG_SC_CTRL6,
++				  S2MU004_VF_VBAT_MASK, val);
++}
++
++static int s2mu004_set_charging(struct s2mu004_chgr *priv, bool enable)
++{
++	unsigned int mode = enable ? S2MU004_CTRL0_MODE_CHG :
++				     S2MU004_CTRL0_MODE_BUCK;
++	int ret;
++
++	ret = regmap_update_bits(priv->regmap, S2MU004_REG_SC_CTRL0,
++				 S2MU004_CTRL0_REG_MODE_MASK, mode);
++	if (!ret && enable)
++		ret = regmap_update_bits(priv->regmap, S2MU004_REG_SC_CTRL0,
++					 S2MU004_CTRL0_EN_CHG,
++					 S2MU004_CTRL0_EN_CHG);
++	if (!ret)
++		priv->mode_charging = enable;
++	else
++		dev_err(priv->dev, "failed to %s charging (%d)\n",
++			enable ? "enable" : "disable", ret);
++
++	return ret;
++}
++
+ static void s2mu004_read_muic(struct s2mu004_chgr *priv,
+ 			      unsigned int *dev1, unsigned int *dev2,
+ 			      unsigned int *adc, unsigned int *chg_type,
+@@ -123,21 +197,165 @@ static void s2mu004_muic_rescan(struct s2mu004_chgr *priv)
+ 	msleep(200);
+ }
+ 
++static void s2mu004_read_battery(struct s2mu004_chgr *priv,
++				 int *temp, bool *temp_valid,
++				 int *capacity, bool *capacity_valid,
++				 int *start, int *end)
++{
++	struct power_supply *bat;
++	union power_supply_propval prop;
++
++	*temp_valid = false;
++	*capacity_valid = false;
++	*start = 0;
++	*end = 100;
++
++	bat = power_supply_get_by_name(S2MU004_BATTERY_NAME);
++	if (!bat)
++		return;
++
++	if (!power_supply_get_property(bat, POWER_SUPPLY_PROP_TEMP, &prop)) {
++		*temp = prop.intval;
++		*temp_valid = true;
++	} else if (!power_supply_get_property(bat,
++					      POWER_SUPPLY_PROP_TEMP_AMBIENT,
++					      &prop)) {
++		*temp = prop.intval;
++		*temp_valid = true;
++	}
++
++	if (!power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &prop)) {
++		*capacity = prop.intval;
++		*capacity_valid = true;
++	}
++	if (!power_supply_get_property(bat,
++				       POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
++				       &prop))
++		*start = prop.intval;
++	if (!power_supply_get_property(bat,
++				       POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
++				       &prop))
++		*end = prop.intval;
++
++	power_supply_put(bat);
++}
++
++static enum s2mu004_zone s2mu004_update_zone(struct s2mu004_chgr *priv,
++					     bool temp_valid, int temp)
++{
++	enum s2mu004_zone zone = priv->zone;
++	int cold_recover, hot_recover;
++
++	if (!priv->temp_limits || !temp_valid)
++		return S2MU004_ZONE_NORMAL;
++
++	cold_recover = max(priv->temp_min + 50, S2MU004_TEMP_COLD_RECOVER);
++	hot_recover = priv->temp_max - 50;
++
++	switch (zone) {
++	case S2MU004_ZONE_COLD:
++		if (temp < cold_recover)
++			break;
++		if (temp < priv->temp_alert_min)
++			zone = S2MU004_ZONE_COOL;
++		else if (temp > priv->temp_alert_max)
++			zone = S2MU004_ZONE_WARM;
++		else
++			zone = S2MU004_ZONE_NORMAL;
++		break;
++	case S2MU004_ZONE_HOT:
++		if (temp > hot_recover)
++			break;
++		if (temp > priv->temp_alert_max)
++			zone = S2MU004_ZONE_WARM;
++		else if (temp < priv->temp_alert_min)
++			zone = S2MU004_ZONE_COOL;
++		else
++			zone = S2MU004_ZONE_NORMAL;
++		break;
++	case S2MU004_ZONE_COOL:
++		if (temp <= priv->temp_min || temp < S2MU004_TEMP_COLD_BLOCK)
++			zone = S2MU004_ZONE_COLD;
++		else if (temp >= priv->temp_alert_min + 50)
++			zone = S2MU004_ZONE_NORMAL;
++		break;
++	case S2MU004_ZONE_WARM:
++		if (temp >= priv->temp_max)
++			zone = S2MU004_ZONE_HOT;
++		else if (temp <= priv->temp_alert_max - 20)
++			zone = S2MU004_ZONE_NORMAL;
++		break;
++	case S2MU004_ZONE_NORMAL:
++	default:
++		if (temp <= priv->temp_min || temp < S2MU004_TEMP_COLD_BLOCK)
++			zone = S2MU004_ZONE_COLD;
++		else if (temp >= priv->temp_max)
++			zone = S2MU004_ZONE_HOT;
++		else if (temp < priv->temp_alert_min)
++			zone = S2MU004_ZONE_COOL;
++		else if (temp > priv->temp_alert_max)
++			zone = S2MU004_ZONE_WARM;
++		else
++			zone = S2MU004_ZONE_NORMAL;
++		break;
++	}
++
++	return zone;
++}
++
++static bool s2mu004_zone_blocked(enum s2mu004_zone zone)
++{
++	return zone == S2MU004_ZONE_COLD || zone == S2MU004_ZONE_HOT;
++}
++
++static int s2mu004_temp_health(enum s2mu004_zone zone)
++{
++	switch (zone) {
++	case S2MU004_ZONE_COLD:
++		return POWER_SUPPLY_HEALTH_COLD;
++	case S2MU004_ZONE_HOT:
++		return POWER_SUPPLY_HEALTH_OVERHEAT;
++	case S2MU004_ZONE_COOL:
++		return POWER_SUPPLY_HEALTH_COOL;
++	case S2MU004_ZONE_WARM:
++		return POWER_SUPPLY_HEALTH_WARM;
++	default:
++		return POWER_SUPPLY_HEALTH_GOOD;
++	}
++}
++
+ static void s2mu004_poll_work(struct work_struct *work)
+ {
+ 	struct s2mu004_chgr *priv = container_of(to_delayed_work(work),
+ 						 struct s2mu004_chgr, work);
+ 	unsigned int sts0, sts1, sts3, dev1, dev2, adc, chg_type, apple;
+-	int vbus, usb_type, status, in_ma, chg_ma;
++	int vbus, usb_type, status, health, in_ma, base_in, base_chg, chg_ma;
++	int float_mv, temp = 0, capacity = 0, start = 0, end = 100;
++	bool temp_valid, capacity_valid, present, allowed;
++	enum s2mu004_zone zone;
++	int old_vbus, old_usb, old_status, old_health, old_in, old_chg;
++	int old_float;
++	bool old_present;
+ 
+ 	if (!regmap_read(priv->regmap, S2MU004_REG_SC_STATUS0, &sts0) &&
+ 	    !regmap_read(priv->regmap, S2MU004_REG_SC_STATUS1, &sts1) &&
+ 	    !regmap_read(priv->regmap, S2MU004_REG_SC_STATUS3, &sts3)) {
+ 		unsigned int chgin = FIELD_GET(S2MU004_CHGIN_STATUS_MASK, sts0);
++		unsigned int fault = FIELD_GET(S2MU004_FAULT_STATUS_MASK, sts1);
++
++		old_vbus = priv->vbus;
++		old_usb = priv->usb_type;
++		old_status = priv->status;
++		old_health = priv->health;
++		old_in = priv->input_ma;
++		old_chg = priv->charge_ma;
++		old_float = priv->float_mv;
++		old_present = priv->present;
+ 
+ 		s2mu004_read_muic(priv, &dev1, &dev2, &adc, &chg_type, &apple);
+ 
+-		vbus = (chgin == 0x3 || chgin == 0x5) ||
++		vbus = (chgin == S2MU004_CHGIN_STATUS_GOOD ||
++			chgin == S2MU004_CHGIN_STATUS_GOOD_B) ||
+ 		       (apple & S2MU004_MUIC_APPLE_VBUS) ||
+ 		       (dev1 & (S2MU004_MUIC_DEV1_DCP | S2MU004_MUIC_DEV1_CDP |
+ 				S2MU004_MUIC_DEV1_T1_T2 | S2MU004_MUIC_DEV1_SDP |
+@@ -173,51 +391,133 @@ static void s2mu004_poll_work(struct work_struct *work)
+ 			priv->last_rescan = 0;
+ 		}
+ 
++		present = !!(sts3 & S2MU004_STATUS3_BAT_DET);
++		s2mu004_read_battery(priv, &temp, &temp_valid,
++				     &capacity, &capacity_valid, &start, &end);
++
+ 		if (!vbus) {
+ 			usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+-			in_ma = 500;
+-			chg_ma = 500;
++			base_in = 500;
++			base_chg = 500;
++			priv->zone = S2MU004_ZONE_NORMAL;
++			priv->threshold_hold = false;
++			zone = S2MU004_ZONE_NORMAL;
++			float_mv = priv->float_mv_default;
+ 			status = POWER_SUPPLY_STATUS_DISCHARGING;
++			health = POWER_SUPPLY_HEALTH_GOOD;
++			allowed = false;
+ 		} else {
+ 			usb_type = s2mu004_detect_usb_type(dev1, dev2,
+ 							   chg_type, apple);
+ 			switch (usb_type) {
+ 			case POWER_SUPPLY_USB_TYPE_DCP:
+-				in_ma = 1500;
+-				chg_ma = 1800;
++				base_in = 1500;
++				base_chg = 1800;
+ 				break;
+ 			case POWER_SUPPLY_USB_TYPE_CDP:
+-				in_ma = 1500;
+-				chg_ma = 1500;
++				base_in = 1500;
++				base_chg = 1500;
+ 				break;
+ 			default:
+-				in_ma = 500;
+-				chg_ma = 500;
++				base_in = 500;
++				base_chg = 500;
+ 				break;
+ 			}
+-			status = (chgin == 0x3 || chgin == 0x5) ?
+-				 POWER_SUPPLY_STATUS_CHARGING :
+-				 POWER_SUPPLY_STATUS_NOT_CHARGING;
++
++			zone = s2mu004_update_zone(priv, temp_valid, temp);
++			priv->zone = zone;
++
++			/* charge_control_end_threshold / start_threshold */
++			if (end > 0 && end < 100) {
++				int start_level = start;
++
++				if (start_level <= 0 || start_level >= end)
++					start_level = max(0, end - 2);
++				if (priv->threshold_hold) {
++					if (capacity_valid && capacity < start_level)
++						priv->threshold_hold = false;
++				} else if (capacity_valid && capacity >= end) {
++					priv->threshold_hold = true;
++				}
++			} else {
++				priv->threshold_hold = false;
++			}
++
++			allowed = !s2mu004_zone_blocked(zone) &&
++				  !priv->threshold_hold && present;
++
++			if (zone == S2MU004_ZONE_COOL || zone == S2MU004_ZONE_COLD)
++				chg_ma = min(base_chg, priv->cool_ma);
++			else if (zone == S2MU004_ZONE_WARM || zone == S2MU004_ZONE_HOT)
++				chg_ma = min(base_chg, priv->warm_ma);
++			else
++				chg_ma = base_chg;
++			in_ma = base_in;
++			float_mv = (zone == S2MU004_ZONE_NORMAL) ?
++				   priv->float_mv_default :
++				   priv->float_mv_reduced;
++
++			health = s2mu004_temp_health(zone);
++			if (!present)
++				health = POWER_SUPPLY_HEALTH_NO_BATTERY;
++			if (chgin == S2MU004_CHGIN_STATUS_OVP)
++				health = POWER_SUPPLY_HEALTH_OVERVOLTAGE;
++			else if (fault == S2MU004_FAULT_TSD)
++				health = POWER_SUPPLY_HEALTH_OVERHEAT;
++			else if (fault == S2MU004_FAULT_WD_SUSPEND ||
++				 fault == S2MU004_FAULT_WD_RESET)
++				health = POWER_SUPPLY_HEALTH_WATCHDOG_TIMER_EXPIRE;
++
++			if (priv->threshold_hold) {
++				status = POWER_SUPPLY_STATUS_FULL;
++			} else if (s2mu004_zone_blocked(zone)) {
++				status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++			} else if (sts1 & S2MU004_STATUS1_SELF_DISCHG) {
++				status = POWER_SUPPLY_STATUS_DISCHARGING;
++			} else if (sts1 & (S2MU004_STATUS1_DONE |
++					   S2MU004_STATUS1_TOPOFF)) {
++				status = POWER_SUPPLY_STATUS_FULL;
++			} else if (!allowed) {
++				status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++			} else if (chgin == S2MU004_CHGIN_STATUS_GOOD ||
++				   chgin == S2MU004_CHGIN_STATUS_GOOD_B) {
++				status = POWER_SUPPLY_STATUS_CHARGING;
++			} else {
++				status = POWER_SUPPLY_STATUS_NOT_CHARGING;
++			}
+ 		}
+ 
+-		if (vbus && (sts1 & (S2MU004_STATUS1_DONE | S2MU004_STATUS1_TOPOFF)) &&
+-		    !(sts1 & S2MU004_STATUS1_SELF_DISCHG))
+-			status = POWER_SUPPLY_STATUS_FULL;
++		if (!vbus) {
++			chg_ma = base_chg;
++			in_ma = base_in;
++		}
+ 
+ 		if (!vbus || in_ma != priv->input_ma)
+ 			s2mu004_set_input(priv, in_ma);
+ 		if (!vbus || chg_ma != priv->charge_ma)
+ 			s2mu004_set_charge(priv, chg_ma);
+-
+-		if (vbus != priv->vbus || usb_type != priv->usb_type ||
+-		    status != priv->status) {
++		if (!vbus || float_mv != priv->float_mv)
++			s2mu004_set_float(priv, float_mv);
++
++		/* The policy decides the charger mode: charge or buck-only. */
++		if (allowed != priv->mode_charging)
++			s2mu004_set_charging(priv, allowed);
++
++		priv->vbus = vbus;
++		priv->usb_type = usb_type;
++		priv->status = status;
++		priv->health = health;
++		priv->present = present;
++
++		if (vbus != old_vbus || usb_type != old_usb ||
++		    status != old_status || health != old_health ||
++		    in_ma != old_in || chg_ma != old_chg ||
++		    float_mv != old_float || present != old_present) {
+ 			dev_info(priv->dev,
+-				 "cable change: vbus=%d usb=%d status=%d sts0=0x%02x sts1=0x%02x sts3=0x%02x dev1=0x%02x dev2=0x%02x adc=0x%02x chg_type=0x%02x apple=0x%02x\n",
+-				 vbus, usb_type, status, sts0, sts1, sts3,
+-				 dev1, dev2, adc, chg_type, apple);
+-			priv->vbus = vbus;
+-			priv->usb_type = usb_type;
+-			priv->status = status;
++				 "cable change: vbus=%d usb=%d status=%d health=%d in=%d chg=%d float=%d sts0=0x%02x sts1=0x%02x sts3=0x%02x dev1=0x%02x dev2=0x%02x adc=0x%02x chg_type=0x%02x apple=0x%02x\n",
++				 vbus, usb_type, status, health, in_ma,
++				 chg_ma, float_mv, sts0, sts1, sts3, dev1,
++				 dev2, adc, chg_type, apple);
+ 			power_supply_changed(priv->psy);
+ 		}
+ 	}
+@@ -242,7 +542,20 @@ static int s2mu004_chgr_get_property(struct power_supply *psy,
+ 		val->intval = priv->status;
+ 		break;
+ 	case POWER_SUPPLY_PROP_HEALTH:
+-		val->intval = POWER_SUPPLY_HEALTH_GOOD;
++		val->intval = priv->health;
++		break;
++	case POWER_SUPPLY_PROP_PRESENT:
++		val->intval = priv->present;
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_TYPE:
++		if (priv->status != POWER_SUPPLY_STATUS_CHARGING) {
++			val->intval = POWER_SUPPLY_CHARGE_TYPE_NONE;
++		} else if (priv->usb_type == POWER_SUPPLY_USB_TYPE_SDP ||
++			   priv->usb_type == POWER_SUPPLY_USB_TYPE_CDP) {
++			val->intval = POWER_SUPPLY_CHARGE_TYPE_STANDARD;
++		} else {
++			val->intval = POWER_SUPPLY_CHARGE_TYPE_FAST;
++		}
+ 		break;
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+ 		val->intval = priv->input_ma * 1000;
+@@ -251,7 +564,7 @@ static int s2mu004_chgr_get_property(struct power_supply *psy,
+ 		val->intval = priv->charge_ma * 1000;
+ 		break;
+ 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
+-		val->intval = S2MU004_FLOAT_UV;
++		val->intval = priv->float_mv * 1000;
+ 		break;
+ 	default:
+ 		return -EINVAL;
+@@ -265,6 +578,8 @@ static const enum power_supply_property s2mu004_chgr_props[] = {
+ 	POWER_SUPPLY_PROP_USB_TYPE,
+ 	POWER_SUPPLY_PROP_STATUS,
+ 	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_CHARGE_TYPE,
+ 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+ 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
+ 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
+@@ -282,6 +597,54 @@ static const struct power_supply_desc s2mu004_chgr_desc = {
+ 		     BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN),
+ };
+ 
++static void s2mu004_parse_battery_info(struct s2mu004_chgr *priv)
++{
++	struct power_supply_battery_info *info;
++	int uv;
++
++	priv->float_mv_default = S2MU004_FLOAT_MV_DEFAULT;
++	priv->float_mv_reduced = S2MU004_FLOAT_MV_REDUCED;
++	priv->warm_ma = S2MU004_WARM_CURRENT_MA;
++	priv->cool_ma = S2MU004_COOL_CURRENT_MA;
++	priv->topoff1_ma = S2MU004_TOPOFF1_MA;
++	priv->topoff2_ma = S2MU004_TOPOFF2_MA;
++	priv->temp_limits = false;
++
++	if (power_supply_get_battery_info(priv->psy, &info)) {
++		dev_warn(priv->dev,
++			 "no monitored-battery, using 4.35 V and no temperature limits\n");
++		return;
++	}
++
++	uv = info->constant_charge_voltage_max_uv > 0 ?
++	     info->constant_charge_voltage_max_uv : info->voltage_max_design_uv;
++	if (uv >= 3900000 && uv <= 4530000)
++		priv->float_mv_default = uv / 1000;
++
++	if (info->charge_term_current_ua >= 100000 &&
++	    info->charge_term_current_ua <= 475000) {
++		priv->topoff1_ma = info->charge_term_current_ua / 1000;
++		priv->topoff2_ma = max(100, priv->topoff1_ma / 2);
++	}
++
++	if (info->temp_min != INT_MIN && info->temp_max != INT_MAX) {
++		priv->temp_limits = true;
++		priv->temp_min = info->temp_min * 10;
++		priv->temp_max = info->temp_max * 10;
++		priv->temp_alert_min = info->temp_alert_min != INT_MIN ?
++				       info->temp_alert_min * 10 : priv->temp_min;
++		priv->temp_alert_max = info->temp_alert_max != INT_MAX ?
++				       info->temp_alert_max * 10 : priv->temp_max;
++	}
++
++	power_supply_put_battery_info(priv->psy, info);
++
++	dev_info(priv->dev,
++		 "float %d mV, top-off %d/%d mA, temperature limits %s\n",
++		 priv->float_mv_default, priv->topoff1_ma, priv->topoff2_ma,
++		 priv->temp_limits ? "on" : "off");
++}
++
+ static int s2mu004_chgr_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -302,6 +665,10 @@ static int s2mu004_chgr_probe(struct platform_device *pdev)
+ 	priv->regmap = pmic->regmap_pmic;
+ 	priv->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+ 	priv->status = POWER_SUPPLY_STATUS_UNKNOWN;
++	priv->health = POWER_SUPPLY_HEALTH_GOOD;
++	priv->float_mv = -1;
++	priv->input_ma = -1;
++	priv->charge_ma = -1;
+ 	platform_set_drvdata(pdev, priv);
+ 
+ 	ret = devm_mutex_init(dev, &priv->lock);
+@@ -310,20 +677,15 @@ static int s2mu004_chgr_probe(struct platform_device *pdev)
+ 
+ 	regmap_read(priv->regmap, S2MU004_REG_REV_ID, &rev);
+ 	regmap_read(priv->regmap, S2MU004_REG_SC_CTRL0, &ctrl0);
++	priv->mode_charging = FIELD_GET(S2MU004_CTRL0_REG_MODE_MASK, ctrl0) ==
++			      S2MU004_CTRL0_MODE_CHG;
+ 	dev_info(dev, "S2MU004 rev 0x%02x ctrl0 0x%02x\n", rev, ctrl0);
+ 
+ 	/* watchdog off, IVR recovery on */
+ 	regmap_update_bits(priv->regmap, S2MU004_REG_SC_CTRL13,
+ 			   S2MU004_CTRL13_WDT_EN | S2MU004_CTRL13_IVR_RECOVERY,
+ 			   S2MU004_CTRL13_IVR_RECOVERY);
+-	/* float voltage 4.35 V */
+-	regmap_update_bits(priv->regmap, S2MU004_REG_SC_CTRL6,
+-			   S2MU004_VF_VBAT_MASK,
+-			   (S2MU004_FLOAT_UV / 1000 - 3900) / 10);
+-	/* top-off current: 350 mA / 175 mA */
+-	regmap_update_bits(priv->regmap, S2MU004_REG_SC_CTRL11,
+-			   S2MU004_TOPOFF1_MASK | S2MU004_TOPOFF2_MASK,
+-			   ((350 - 100) / 25) | (((175 - 100) / 25) << 4));
++
+ 	/* top-off timer 90 min, WDT time don't care */
+ 	regmap_update_bits(priv->regmap, S2MU004_REG_SC_CTRL17,
+ 			   S2MU004_TOPOFF_TIME_MASK, 6 << 3);
+@@ -339,11 +701,23 @@ static int s2mu004_chgr_probe(struct platform_device *pdev)
+ 
+ 	cfg.drv_data = priv;
+ 	cfg.fwnode = dev_fwnode(dev->parent);
++	cfg.supplied_to = (char **)s2mu004_chgr_supplicants;
++	cfg.num_supplicants = ARRAY_SIZE(s2mu004_chgr_supplicants);
+ 	priv->psy = devm_power_supply_register(dev, &s2mu004_chgr_desc, &cfg);
+ 	if (IS_ERR(priv->psy))
+ 		return dev_err_probe(dev, PTR_ERR(priv->psy),
+ 				     "failed to register power supply\n");
+ 
++	s2mu004_parse_battery_info(priv);
++
++	/* float voltage from the monitored battery */
++	s2mu004_set_float(priv, priv->float_mv_default);
++	/* top-off currents from the monitored battery */
++	regmap_update_bits(priv->regmap, S2MU004_REG_SC_CTRL11,
++			   S2MU004_TOPOFF1_MASK | S2MU004_TOPOFF2_MASK,
++			   ((priv->topoff1_ma - 100) / 25) |
++			   (((priv->topoff2_ma - 100) / 25) << 4));
++
+ 	ret = devm_delayed_work_autocancel(dev, &priv->work, s2mu004_poll_work);
+ 	if (ret)
+ 		return ret;
+@@ -353,6 +727,23 @@ static int s2mu004_chgr_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++/*
++ * Leave the charger in BUCK mode across reset: with SC_CTRL0 in CHG mode
++ * at a reset, S-Boot on jackpot2lte ends up in a state that never reaches
++ * Linux again until a power-key reset.  Linux enables charging again when
++ * it comes back up.
++ */
++static void s2mu004_chgr_shutdown(struct platform_device *pdev)
++{
++	struct s2mu004_chgr *priv = platform_get_drvdata(pdev);
++
++	if (!priv)
++		return;
++
++	cancel_delayed_work_sync(&priv->work);
++	s2mu004_set_charging(priv, false);
++}
++
+ static const struct platform_device_id s2mu004_chgr_id[] = {
+ 	{ "s2mu004-charger" },
+ 	{ }
+@@ -371,6 +762,7 @@ static struct platform_driver s2mu004_chgr_driver = {
+ 		.of_match_table = s2mu004_chgr_of_match,
+ 	},
+ 	.probe = s2mu004_chgr_probe,
++	.shutdown = s2mu004_chgr_shutdown,
+ 	.id_table = s2mu004_chgr_id,
+ };
+ module_platform_driver(s2mu004_chgr_driver);
+diff --git a/drivers/power/supply/s2mu005-battery.c b/drivers/power/supply/s2mu005-battery.c
+index 8e0a0343b..8fdcfdcfe 100644
+--- a/drivers/power/supply/s2mu005-battery.c
++++ b/drivers/power/supply/s2mu005-battery.c
+@@ -10,10 +10,13 @@
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
++#include <linux/math64.h>
+ #include <linux/mutex.h>
++#include <linux/of.h>
+ #include <linux/power_supply.h>
+ #include <linux/property.h>
+ #include <linux/regmap.h>
++#include <linux/thermal.h>
+ #include <linux/units.h>
+ 
+ #define S2MU005_FG_REG_STATUS		0x00
+@@ -30,6 +33,9 @@
+ #define S2MU005_FG_REG_IRQLVL		0x1a
+ #define S2MU005_FG_REG_START		0x1e
+ 
++#define S2MU005_FG_IRQ_STATUS			GENMASK(7, 0)
++
++#define S2MU005_FG_MONOUTSEL_TEMPERATURE	0x10
+ #define S2MU005_FG_MONOUTSEL_AVGCURRENT		0x26
+ #define S2MU005_FG_MONOUTSEL_AVGVOLTAGE		0x27
+ 
+@@ -39,6 +45,17 @@ struct s2mu005_fg {
+ 	struct power_supply *psy;
+ 	struct mutex monout_mutex;
+ 	bool has_monout;
++	/* thermal zone of the battery thermistor; NULL when the board has none */
++	const char *temp_zone;
++	/* charge_control_{start,end}_threshold, in per cent */
++	int start_threshold;
++	int end_threshold;
++	/* battery design data from the monitored simple-battery node */
++	int charge_full_uah;
++	int charge_full_design_uah;
++	int energy_full_uwh;
++	int energy_full_design_uwh;
++	int technology;
+ };
+ 
+ static const struct regmap_config s2mu005_fg_regmap_config = {
+@@ -51,6 +68,9 @@ static irqreturn_t s2mu005_handle_irq(int irq, void *data)
+ {
+ 	struct s2mu005_fg *priv = data;
+ 
++	/* acknowledge the alert, the mask byte above it stays */
++	regmap_update_bits(priv->regmap, S2MU005_FG_REG_IRQ, S2MU005_FG_IRQ_STATUS, 0);
++
+ 	msleep(100);
+ 	power_supply_changed(priv->psy);
+ 
+@@ -167,11 +187,79 @@ static int s2mu005_fg_get_capacity(struct s2mu005_fg *priv, int *value)
+ 	return 0;
+ }
+ 
++/* the gauge's own sensor, inside the PMIC: 1/256 degC, two's complement */
++static int s2mu005_fg_get_temp_ambient(struct s2mu005_fg *priv, int *value)
++{
++	u32 val;
++	int ret;
++
++	if (!priv->has_monout)
++		return -ENODATA;
++
++	mutex_lock(&priv->monout_mutex);
++
++	ret = regmap_write(priv->regmap, S2MU005_FG_REG_MONOUTSEL,
++			   S2MU005_FG_MONOUTSEL_TEMPERATURE);
++	if (!ret)
++		ret = regmap_read(priv->regmap, S2MU005_FG_REG_MONOUT, &val);
++
++	mutex_unlock(&priv->monout_mutex);
++
++	if (ret < 0) {
++		dev_err(priv->dev, "failed to read temperature (%d)\n", ret);
++		return ret;
++	}
++
++	/* tenths of a degree */
++	*value = (s16)val * 10 / 256;
++
++	return 0;
++}
++
++static int s2mu005_fg_get_temp(struct s2mu005_fg *priv, int *value)
++{
++	struct thermal_zone_device *tz;
++	int ret, mdeg;
++
++	if (!priv->temp_zone)
++		return -ENODATA;
++
++	/*
++	 * Looked up on each read, not at probe: the gauge must not wait for
++	 * the sensor, and the zone may come later or not at all.
++	 */
++	tz = thermal_zone_get_zone_by_name(priv->temp_zone);
++	if (IS_ERR(tz))
++		return -ENODATA;
++
++	ret = thermal_zone_get_temp(tz, &mdeg);
++	if (ret < 0)
++		return ret;
++
++	*value = mdeg / 100;
++
++	return 0;
++}
++
+ static int s2mu005_fg_get_status(struct s2mu005_fg *priv, int *value)
+ {
++	union power_supply_propval chg;
+ 	int current_now, current_avg = -1, capacity;
+ 	int ret;
+ 
++	/*
++	 * The charger knows when it holds charging off (temperature, charge
++	 * thresholds) or has finished; the current alone would say
++	 * discharging then.
++	 */
++	if (!power_supply_get_property_from_supplier(priv->psy,
++						     POWER_SUPPLY_PROP_STATUS, &chg) &&
++	    (chg.intval == POWER_SUPPLY_STATUS_NOT_CHARGING ||
++	     chg.intval == POWER_SUPPLY_STATUS_FULL)) {
++		*value = chg.intval;
++		return 0;
++	}
++
+ 	ret = s2mu005_fg_get_current_now(priv, &current_now);
+ 	if (ret < 0)
+ 		return ret;
+@@ -202,6 +290,89 @@ static int s2mu005_fg_get_status(struct s2mu005_fg *priv, int *value)
+ 	return 0;
+ }
+ 
++static int s2mu005_fg_get_charge_counter(struct s2mu005_fg *priv, int *value)
++{
++	int capacity, ret;
++
++	ret = s2mu005_fg_get_capacity(priv, &capacity);
++	if (ret)
++		return ret;
++
++	*value = (s64)priv->charge_full_uah * capacity / 100;
++
++	return 0;
++}
++
++static int s2mu005_fg_get_energy_now(struct s2mu005_fg *priv, int *value)
++{
++	int capacity, ret;
++
++	ret = s2mu005_fg_get_capacity(priv, &capacity);
++	if (ret)
++		return ret;
++
++	*value = (s64)priv->energy_full_uwh * capacity / 100;
++
++	return 0;
++}
++
++static int s2mu005_fg_get_time_to_full(struct s2mu005_fg *priv, int *value)
++{
++	s64 remaining_uah;
++	int capacity, current_avg, status, ret;
++
++	ret = s2mu005_fg_get_status(priv, &status);
++	if (ret)
++		return ret;
++	if (status != POWER_SUPPLY_STATUS_CHARGING)
++		return -ENODATA;
++
++	ret = s2mu005_fg_get_capacity(priv, &capacity);
++	if (ret)
++		return ret;
++	if (capacity >= 100) {
++		*value = 0;
++		return 0;
++	}
++
++	ret = s2mu005_fg_get_current_avg(priv, &current_avg);
++	if (ret)
++		return ret;
++	if (current_avg <= 0)
++		return -ENODATA;
++
++	remaining_uah = (s64)priv->charge_full_uah * (100 - capacity) / 100;
++	*value = div_s64(remaining_uah * 3600, current_avg);
++
++	return 0;
++}
++
++static int s2mu005_fg_get_health(struct s2mu005_fg *priv, int *value)
++{
++	union power_supply_propval prop;
++	int ret;
++
++	ret = power_supply_get_property_from_supplier(priv->psy,
++						      POWER_SUPPLY_PROP_HEALTH,
++						      &prop);
++	*value = ret ? POWER_SUPPLY_HEALTH_GOOD : prop.intval;
++
++	return 0;
++}
++
++static int s2mu005_fg_get_present(struct s2mu005_fg *priv, int *value)
++{
++	union power_supply_propval prop;
++	int ret;
++
++	ret = power_supply_get_property_from_supplier(priv->psy,
++						      POWER_SUPPLY_PROP_PRESENT,
++						      &prop);
++	*value = ret ? 1 : prop.intval;
++
++	return 0;
++}
++
+ static const enum power_supply_property s2mu005_fg_properties[] = {
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_VOLTAGE_AVG,
+@@ -209,6 +380,20 @@ static const enum power_supply_property s2mu005_fg_properties[] = {
+ 	POWER_SUPPLY_PROP_CURRENT_AVG,
+ 	POWER_SUPPLY_PROP_CAPACITY,
+ 	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_TEMP_AMBIENT,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD,
++	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
++	POWER_SUPPLY_PROP_CHARGE_FULL,
++	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
++	POWER_SUPPLY_PROP_CHARGE_COUNTER,
++	POWER_SUPPLY_PROP_ENERGY_FULL,
++	POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN,
++	POWER_SUPPLY_PROP_ENERGY_NOW,
++	POWER_SUPPLY_PROP_TECHNOLOGY,
++	POWER_SUPPLY_PROP_HEALTH,
++	POWER_SUPPLY_PROP_PRESENT,
++	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
+ };
+ 
+ static int s2mu005_fg_get_property(struct power_supply *psy,
+@@ -230,9 +415,87 @@ static int s2mu005_fg_get_property(struct power_supply *psy,
+ 		return s2mu005_fg_get_capacity(priv, &val->intval);
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		return s2mu005_fg_get_status(priv, &val->intval);
++	case POWER_SUPPLY_PROP_TEMP:
++		return s2mu005_fg_get_temp(priv, &val->intval);
++	case POWER_SUPPLY_PROP_TEMP_AMBIENT:
++		return s2mu005_fg_get_temp_ambient(priv, &val->intval);
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		val->intval = READ_ONCE(priv->start_threshold);
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		val->intval = READ_ONCE(priv->end_threshold);
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		val->intval = priv->charge_full_uah;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
++		val->intval = priv->charge_full_design_uah;
++		return 0;
++	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
++		return s2mu005_fg_get_charge_counter(priv, &val->intval);
++	case POWER_SUPPLY_PROP_ENERGY_FULL:
++		val->intval = priv->energy_full_uwh;
++		return 0;
++	case POWER_SUPPLY_PROP_ENERGY_FULL_DESIGN:
++		val->intval = priv->energy_full_design_uwh;
++		return 0;
++	case POWER_SUPPLY_PROP_ENERGY_NOW:
++		return s2mu005_fg_get_energy_now(priv, &val->intval);
++	case POWER_SUPPLY_PROP_TECHNOLOGY:
++		val->intval = priv->technology;
++		return 0;
++	case POWER_SUPPLY_PROP_HEALTH:
++		return s2mu005_fg_get_health(priv, &val->intval);
++	case POWER_SUPPLY_PROP_PRESENT:
++		return s2mu005_fg_get_present(priv, &val->intval);
++	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
++		return s2mu005_fg_get_time_to_full(priv, &val->intval);
++	default:
++		return -EINVAL;
++	}
++}
++
++/*
++ * The thresholds are kept here, on the battery, where UPower looks for
++ * them; the charger that supplies this battery reads them and switches
++ * charging. Each one is set on its own, the charger copes with any pair.
++ */
++static int s2mu005_fg_set_property(struct power_supply *psy,
++				   enum power_supply_property psp,
++				   const union power_supply_propval *val)
++{
++	struct s2mu005_fg *priv = power_supply_get_drvdata(psy);
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
++		if (val->intval < 0 || val->intval > 100)
++			return -EINVAL;
++		WRITE_ONCE(priv->start_threshold, val->intval);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
++		if (val->intval < 0 || val->intval > 100)
++			return -EINVAL;
++		WRITE_ONCE(priv->end_threshold, val->intval);
++		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
++
++	power_supply_changed(psy);
++
++	return 0;
++}
++
++static int s2mu005_fg_property_is_writeable(struct power_supply *psy,
++					    enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD ||
++	       psp == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
++}
++
++static void s2mu005_fg_external_power_changed(struct power_supply *psy)
++{
++	power_supply_changed(psy);
+ }
+ 
+ static const struct power_supply_desc s2mu005_fg_desc = {
+@@ -241,6 +504,9 @@ static const struct power_supply_desc s2mu005_fg_desc = {
+ 	.properties = s2mu005_fg_properties,
+ 	.num_properties = ARRAY_SIZE(s2mu005_fg_properties),
+ 	.get_property = s2mu005_fg_get_property,
++	.set_property = s2mu005_fg_set_property,
++	.property_is_writeable = s2mu005_fg_property_is_writeable,
++	.external_power_changed = s2mu005_fg_external_power_changed,
+ };
+ 
+ /*
+@@ -279,6 +545,9 @@ static const struct power_supply_desc s2mu004_fg_desc = {
+ 	.properties = s2mu005_fg_properties,
+ 	.num_properties = ARRAY_SIZE(s2mu005_fg_properties),
+ 	.get_property = s2mu005_fg_get_property,
++	.set_property = s2mu005_fg_set_property,
++	.property_is_writeable = s2mu005_fg_property_is_writeable,
++	.external_power_changed = s2mu005_fg_external_power_changed,
+ };
+ 
+ static const struct s2mu005_fg_variant s2mu004_fg_variant = {
+@@ -296,7 +565,9 @@ static int s2mu005_fg_i2c_probe(struct i2c_client *client)
+ 	struct device *dev = &client->dev;
+ 	struct s2mu005_fg *priv;
+ 	struct power_supply_config psy_cfg = {};
++	struct power_supply_battery_info *binfo;
+ 	const struct s2mu005_fg_variant *variant;
++	struct device_node *zone;
+ 	int ret;
+ 
+ 	priv = devm_kzalloc_obj(dev, *priv);
+@@ -318,6 +589,23 @@ static int s2mu005_fg_i2c_probe(struct i2c_client *client)
+ 	variant = device_get_match_data(dev);
+ 	priv->has_monout = variant->has_monout;
+ 
++	/* the battery thermistor's thermal zone, by its name (the node name) */
++	zone = of_parse_phandle(dev->of_node, "samsung,battery-thermal-zone", 0);
++	if (zone) {
++		priv->temp_zone = devm_kstrdup(dev, zone->name, GFP_KERNEL);
++		of_node_put(zone);
++		if (!priv->temp_zone)
++			return -ENOMEM;
++	}
++
++	priv->start_threshold = 0;
++	priv->end_threshold = 100;
++	priv->charge_full_uah = 3500000;
++	priv->charge_full_design_uah = 3500000;
++	priv->energy_full_uwh = 15225000;
++	priv->energy_full_design_uwh = 15225000;
++	priv->technology = POWER_SUPPLY_TECHNOLOGY_LION;
++
+ 	psy_cfg.drv_data = priv;
+ 	psy_cfg.fwnode = dev_fwnode(dev);
+ 	priv->psy = devm_power_supply_register(priv->dev, variant->desc, &psy_cfg);
+@@ -325,6 +613,22 @@ static int s2mu005_fg_i2c_probe(struct i2c_client *client)
+ 		return dev_err_probe(dev, PTR_ERR(priv->psy),
+ 				     "failed to register power supply subsystem\n");
+ 
++	if (!power_supply_get_battery_info(priv->psy, &binfo)) {
++		if (binfo->charge_full_design_uah > 0) {
++			priv->charge_full_design_uah = binfo->charge_full_design_uah;
++			priv->charge_full_uah = binfo->charge_full_design_uah;
++		}
++		if (binfo->energy_full_design_uwh > 0) {
++			priv->energy_full_design_uwh = binfo->energy_full_design_uwh;
++			priv->energy_full_uwh = binfo->energy_full_design_uwh;
++		}
++		if (binfo->technology != POWER_SUPPLY_TECHNOLOGY_UNKNOWN)
++			priv->technology = binfo->technology;
++		power_supply_put_battery_info(priv->psy, binfo);
++	} else {
++		dev_warn(dev, "no monitored-battery, using default battery data\n");
++	}
++
+ 	if (client->irq > 0) {
+ 		ret = devm_request_threaded_irq(priv->dev, client->irq, NULL,
+ 						s2mu005_handle_irq, IRQF_ONESHOT,
+diff --git a/drivers/soc/samsung/Makefile b/drivers/soc/samsung/Makefile
+index 636a76260..79131154d 100644
+--- a/drivers/soc/samsung/Makefile
++++ b/drivers/soc/samsung/Makefile
+@@ -8,6 +8,7 @@ obj-$(CONFIG_EXYNOS_USI)	+= exynos-usi.o
+ 
+ obj-$(CONFIG_EXYNOS_PMU)	+= exynos_pmu.o
+ exynos_pmu-y			+= exynos-pmu.o gs101-pmu.o
++exynos_pmu-$(CONFIG_ARM64)	+= exynos7885-pmu.o
+ 
+ obj-$(CONFIG_EXYNOS_PMU_ARM_DRIVERS)	+= exynos3250-pmu.o exynos4-pmu.o \
+ 					exynos5250-pmu.o exynos5420-pmu.o
+diff --git a/drivers/soc/samsung/exynos-pmu.c b/drivers/soc/samsung/exynos-pmu.c
+index b4324c468..e5f15b4a9 100644
+--- a/drivers/soc/samsung/exynos-pmu.c
++++ b/drivers/soc/samsung/exynos-pmu.c
+@@ -152,6 +152,11 @@ static const struct of_device_id exynos_pmu_of_device_ids[] = {
+ 		.compatible = "samsung,exynos5433-pmu",
+ 	}, {
+ 		.compatible = "samsung,exynos7-pmu",
++#ifdef CONFIG_ARM64
++	}, {
++		.compatible = "samsung,exynos7885-pmu",
++		.data = &exynos7885_pmu_data,
++#endif
+ 	}, {
+ 		.compatible = "samsung,exynos850-pmu",
+ 	},
+diff --git a/drivers/soc/samsung/exynos-pmu.h b/drivers/soc/samsung/exynos-pmu.h
+index fbe381e2a..82281c8c9 100644
+--- a/drivers/soc/samsung/exynos-pmu.h
++++ b/drivers/soc/samsung/exynos-pmu.h
+@@ -71,6 +71,9 @@ extern const struct exynos_pmu_data exynos5250_pmu_data;
+ extern const struct exynos_pmu_data exynos5420_pmu_data;
+ #endif
+ extern const struct exynos_pmu_data gs101_pmu_data;
++#ifdef CONFIG_ARM64
++extern const struct exynos_pmu_data exynos7885_pmu_data;
++#endif
+ 
+ extern void pmu_raw_writel(u32 val, u32 offset);
+ extern u32 pmu_raw_readl(u32 offset);
+diff --git a/drivers/soc/samsung/exynos7885-pmu.c b/drivers/soc/samsung/exynos7885-pmu.c
+new file mode 100644
+index 000000000..198a3c703
+--- /dev/null
++++ b/drivers/soc/samsung/exynos7885-pmu.c
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Exynos 7885/7904 PMU: CPU power-down for cpuidle
++ *
++ * The EL3 monitor's PSCI CPU_SUSPEND saves the core's secure state and
++ * executes WFI, but leaves the PMU alone: the core is only power gated when
++ * its CLUSTERx_CPUy_CONFIGURATION local power request is cleared before
++ * (downstream exynos-powermode cpu_disable()). The register must be set again
++ * on wakeup, otherwise the next plain WFI powers the core down without its
++ * context saved.
++ *
++ * S-Boot leaves the A73 and the second A53 cluster with automatic cluster
++ * power down armed: once both cores sleep, the PMU cuts the cluster with its
++ * L2, which nobody cleaned for a core-level PSCI request, and memory gets
++ * corrupted. Keep every cluster powered (downstream cluster_enable()).
++ */
++
++#include <linux/array_size.h>
++#include <linux/bits.h>
++#include <linux/cpu_pm.h>
++#include <linux/cpumask.h>
++#include <linux/notifier.h>
++#include <linux/smp.h>
++#include <linux/soc/samsung/exynos-pmu.h>
++
++#include <asm/cputype.h>
++#include <asm/smp_plat.h>
++
++#include "exynos-pmu.h"
++
++#define EXYNOS7885_CPU_LOCAL_PWR_CFG	GENMASK(3, 0)
++
++#define EXYNOS7885_CLUSTER_SEQ_OPTION(cl)	(0x2488 + (cl) * 0x20)
++#define EXYNOS7885_CLUSTER_PWRDN_EN		BIT(0)
++#define EXYNOS7885_CLUSTER_KEEP_ON		BIT(4)
++
++/*
++ * MPIDR Aff1 0: Cortex-A73 pair, 1: Cortex-A53 quad (CPUs 0-3, boots),
++ * 2: Cortex-A53 pair; the PMU orders their blocks 0, 2, 1.
++ */
++static const u16 exynos7885_cluster_cfg[] = { 0x2000, 0x2200, 0x2100 };
++
++static u32 exynos7885_cpu_cfg(unsigned int cpu)
++{
++	u64 mpidr = cpu_logical_map(cpu);
++
++	return exynos7885_cluster_cfg[MPIDR_AFFINITY_LEVEL(mpidr, 1)] +
++	       MPIDR_AFFINITY_LEVEL(mpidr, 0) * 0x80;
++}
++
++static void exynos7885_cpu_set_power(unsigned int cpu, bool on)
++{
++	u32 offset = exynos7885_cpu_cfg(cpu);
++	u32 val = pmu_raw_readl(offset) & ~EXYNOS7885_CPU_LOCAL_PWR_CFG;
++
++	if (on)
++		val |= EXYNOS7885_CPU_LOCAL_PWR_CFG;
++	pmu_raw_writel(val, offset);
++}
++
++/* called on the CPU itself with interrupts off; each CPU owns its register */
++static int exynos7885_cpu_pm_notify(struct notifier_block *nb,
++				    unsigned long action, void *v)
++{
++	unsigned int cpu = smp_processor_id();
++
++	switch (action) {
++	case CPU_PM_ENTER:
++		exynos7885_cpu_set_power(cpu, false);
++		break;
++	case CPU_PM_ENTER_FAILED:
++	case CPU_PM_EXIT:
++		exynos7885_cpu_set_power(cpu, true);
++		break;
++	}
++
++	return NOTIFY_OK;
++}
++
++static struct notifier_block exynos7885_cpu_pm_nb = {
++	.notifier_call = exynos7885_cpu_pm_notify,
++	/* last on entry: only runs once every other notifier agreed */
++	.priority = INT_MIN,
++};
++
++static void exynos7885_pmu_init(void)
++{
++	unsigned int cl;
++	u32 val;
++
++	for (cl = 0; cl < ARRAY_SIZE(exynos7885_cluster_cfg); cl++) {
++		val = pmu_raw_readl(EXYNOS7885_CLUSTER_SEQ_OPTION(cl));
++		val &= ~EXYNOS7885_CLUSTER_PWRDN_EN;
++		val |= EXYNOS7885_CLUSTER_KEEP_ON;
++		pmu_raw_writel(val, EXYNOS7885_CLUSTER_SEQ_OPTION(cl));
++	}
++
++	cpu_pm_register_notifier(&exynos7885_cpu_pm_nb);
++}
++
++const struct exynos_pmu_data exynos7885_pmu_data = {
++	.pmu_init = exynos7885_pmu_init,
++};
+diff --git a/drivers/watchdog/s3c2410_wdt.c b/drivers/watchdog/s3c2410_wdt.c
+index ab04ae937..b79d29c82 100644
+--- a/drivers/watchdog/s3c2410_wdt.c
++++ b/drivers/watchdog/s3c2410_wdt.c
+@@ -259,6 +259,21 @@ static const struct s3c2410_wdt_variant drv_data_exynos7 = {
+ 		  QUIRK_HAS_PMU_RST_STAT | QUIRK_HAS_PMU_AUTO_DISABLE,
+ };
+ 
++/*
++ * Exynos7885/7904: one watchdog whose reset is masked and auto-disabled in
++ * the PMU with the A53 bit (24) of the Exynos5/7 layout. The counter runs
++ * from the oscillator ("watchdog_src"), not from the bus clock.
++ */
++static const struct s3c2410_wdt_variant drv_data_exynos7885 = {
++	.disable_reg = EXYNOS5_WDT_DISABLE_REG_OFFSET,
++	.mask_reset_reg = EXYNOS5_WDT_MASK_RESET_REG_OFFSET,
++	.mask_bit = 24,
++	.rst_stat_reg = EXYNOS5_RST_STAT_REG_OFFSET,
++	.rst_stat_bit = 24,	/* A53 WDTRESET */
++	.quirks = QUIRK_HAS_WTCLRINT_REG | QUIRK_HAS_PMU_MASK_RESET |
++		  QUIRK_HAS_PMU_RST_STAT | QUIRK_HAS_PMU_AUTO_DISABLE,
++};
++
+ static const struct s3c2410_wdt_variant drv_data_exynos850_cl0 = {
+ 	.mask_reset_reg = EXYNOS850_CLUSTER0_NONCPU_INT_EN,
+ 	.mask_bit = 2,
+@@ -420,6 +435,8 @@ static const struct of_device_id s3c2410_wdt_match[] = {
+ 	  .data = &drv_data_exynos5515 },
+ 	{ .compatible = "samsung,exynos7-wdt",
+ 	  .data = &drv_data_exynos7 },
++	{ .compatible = "samsung,exynos7885-wdt",
++	  .data = &drv_data_exynos7885 },
+ 	{ .compatible = "samsung,exynos850-wdt",
+ 	  .data = &drv_data_exynos850_cl0 },
+ 	{ .compatible = "samsung,exynos8855-wdt",
+diff --git a/include/dt-bindings/clock/exynos7885.h b/include/dt-bindings/clock/exynos7885.h
+index cfede84b4..f9bde6114 100644
+--- a/include/dt-bindings/clock/exynos7885.h
++++ b/include/dt-bindings/clock/exynos7885.h
+@@ -87,6 +87,8 @@
+ #define CLK_GOUT_TREX_P_CORE_CCLK_P_CORE	12
+ #define CLK_GOUT_TREX_P_CORE_PCLK		13
+ #define CLK_GOUT_TREX_P_CORE_PCLK_P_CORE	14
++#define CLK_GOUT_ADC_PCLK_S0			15
++#define CLK_GOUT_ADC_PCLK_S1			16
+ 
+ /* CMU_PERI */
+ #define CLK_MOUT_PERI_BUS_USER		1
+diff --git a/include/linux/mfd/samsung/s2mu004.h b/include/linux/mfd/samsung/s2mu004.h
+index 0c93d2761..249e050e4 100755
+--- a/include/linux/mfd/samsung/s2mu004.h
++++ b/include/linux/mfd/samsung/s2mu004.h
+@@ -52,6 +52,18 @@
+ #define S2MU004_REG_LED1_RAMP		0x3e
+ #define S2MU004_REG_LED1_DUR		0x3f
+ 
++/* RGB LED control */
++#define S2MU004_LED_EN_MASK(ch)		(3 << (((3) - (ch)) * 2))
++#define S2MU004_LED_EN_DISABLE(ch)	(0 << (((3) - (ch)) * 2))
++#define S2MU004_LED_EN_ON(ch)		(1 << (((3) - (ch)) * 2))
++#define S2MU004_LED_EN_BLINK(ch)	(2 << (((3) - (ch)) * 2))
++#define S2MU004_LED_RAMP(ch)		(S2MU004_REG_LED1_RAMP + (ch) * 2)
++#define S2MU004_LED_DUR(ch)		(S2MU004_REG_LED1_DUR + (ch) * 2)
++#define S2MU004_LED_RAMP_UP(v)		((v) << 4)
++#define S2MU004_LED_RAMP_DN(v)		((v) << 0)
++#define S2MU004_LED_STAY_HI(v)		((v) << 4)
++#define S2MU004_LED_STAY_LO(v)		((v) << 0)
++
+ /* MUIC */
+ #define S2MU004_REG_MUIC_ADC		0x61
+ #define S2MU004_REG_MUIC_DEV1		0x62
+@@ -69,12 +81,26 @@
+ 
+ /* SC_STATUS0 */
+ #define S2MU004_CHGIN_STATUS_MASK	GENMASK(7, 5)
++#define S2MU004_CHGIN_STATUS_GOOD	3
++#define S2MU004_CHGIN_STATUS_OVP		2
++#define S2MU004_CHGIN_STATUS_GOOD_B	5
+ 
+ /* SC_STATUS1 */
+ #define S2MU004_STATUS1_DONE		BIT(0)
+ #define S2MU004_STATUS1_TOPOFF		BIT(1)
++#define S2MU004_FAULT_STATUS_MASK	GENMASK(6, 3)
++#define S2MU004_FAULT_PRE_CHARGE	1
++#define S2MU004_FAULT_FAST_CHARGE	2
++#define S2MU004_FAULT_WD_SUSPEND	3
++#define S2MU004_FAULT_WD_RESET		4
++#define S2MU004_FAULT_TSD		5
++#define S2MU004_FAULT_TFB		6
+ #define S2MU004_STATUS1_SELF_DISCHG	BIT(7)
+ 
++/* SC_STATUS3 */
++#define S2MU004_STATUS3_BAT_DET		BIT(0)
++#define S2MU004_STATUS3_BAT_STATUS_MASK	GENMASK(2, 1)
++
+ /* SC_CTRL0 */
+ #define S2MU004_CTRL0_EN_CHG		BIT(7)
+ #define S2MU004_CTRL0_REG_MODE_MASK	GENMASK(3, 0)
+-- 
+2.43.0
+

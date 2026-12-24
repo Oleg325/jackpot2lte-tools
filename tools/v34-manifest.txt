@@ -1,0 +1,28 @@
+jackpot2lte v34 source/build manifest (verified 2026-12-25)
+
+Kernel base commit : 19ccdec18fd37b0d8444f1eccf231f2e344450a2 (torvalds/linux)
+Kernel repo        : https://github.com/Oleg325/jackpot2lte-linux (default branch jackpot2lte-wip)
+Kernel branches    : jackpot2lte-wip (default) and master, both at the same HEAD
+Kernel source HEAD : 28776e50693cd0ff073191df70911c7e19510931
+Kernel source tree : f05fc42fa201079c6e96ae18daaeec635a443347
+Kernel patches     : tools/patches/0001..0003 (applied on 19ccdec18)
+Kernel config      : tools/configs/kernel-config-v34 (identical to build .config)
+
+SHA256 hashes:
+099210df4283a42902cf1abc7dc1bbbf786746f8b3695388b539ce89b38e9ef3  tools/dts/exynos7885-jackpot2lte.dts (9982 bytes)
+40c6872379cc16a9a7239a56f4a1a56b2b770c5a5960e3cc9c1588e2e2980e59  tools/dts/exynos7885.dtsi (22465 bytes; wakeup-interrupt-controller uses GIC_SPI 16, while GIC_SPI 130 belongs to the separate pinctrl_dispaud node)
+da8889f7a601cc664e7ce7905674dad40969b6913f028f919c9911db41c428aa  tools/configs/kernel-config-v34 (114418 bytes)
+eec7c0c2aa86c98ec3ed1a184f931aab9586462a0612cf976a90e7b7aeb078dd  tools/patches/0001-arm64-exynos7885-add-Samsung-Galaxy-A8-2018-jackpot2.patch
+92764e92871bc528c2538616c698e9b1c2ce8b6eadefc232ad2e96680e769687  tools/patches/0002-arm64-exynos7885-jackpot2lte-battery-charger-LED-pat.patch
+4dc79d236abdae04c3776a7868b449707fa2cc9d9d07c08cbe1ae10d3eb8277a  tools/patches/0003-rtc-s5m-fix-S2MPU08-RTC-time-and-alarm-handling.patch
+c286c54c0ff2b33ef6606869d7ca144453bd33e1265f3b1c873f42fcfd762ed6  tools/patches/0001-board-samsung-add-Galaxy-A8-2018-jackpot2lte-support.patch
+
+Built artifacts:
+14a245beb8d958b5da26bf9e2268bdc4b0a25d903970a289cb930fce30932f38  arch/arm64/boot/dts/exynos/exynos7885-jackpot2lte.dtb (31118 bytes)
+91d327d2f2cbf552cbf24f97d6b5843657fadcde71718a3fa14b438a2b3e858c  arch/arm64/boot/Image (12257288 bytes)
+08dfbe87f2f6b79298895f7333f4b749461d50e880f5f2d1d36313e88d5a4abf  boot-jackpot2lte-v34.img (13561856 bytes)
+
+The DTB embedded in boot-jackpot2lte-v34.img is byte-identical to the built DTB
+(sha256 14a245beb8d958b5da26bf9e2268bdc4b0a25d903970a289cb930fce30932f38).
+Applying tools/patches/0001..0003 to 19ccdec18 reproduces the exact source tree
+f05fc42fa201079c6e96ae18daaeec635a443347.

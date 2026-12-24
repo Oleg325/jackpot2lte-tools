@@ -1,0 +1,9 @@
+# Large binaries / secrets / tool distributions — keep out of git
+*.img
+*.tar.gz
+recovery/
+heimdall-1.4.2/
+tools/bin/
+tools/wdtguard
+tmp/
+*.log

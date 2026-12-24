@@ -1,0 +1,121 @@
+From 4b616beeddc8f9198b12b3e58cc487c54dafec69 Mon Sep 17 00:00:00 2001
+From: jackpot2lte <jackpot2lte@localhost>
+Date: Thu, 24 Dec 2026 22:40:06 +0400
+Subject: [PATCH] board: samsung: add Galaxy A8+ 2018 (jackpot2lte) support
+
+Add jackpot2lte board, defconfig and build entry. Keep the kernel
+payload at 0xA0000000 so S-Boot's Exynos Characteristic Table at
+0x90000000 is preserved for the ACPM fvp DVFS plugin.
+---
+ board/Kconfig                     |  7 +++++
+ board/Makefile                    |  1 +
+ board/samsung/board-jackpot2lte.c | 49 +++++++++++++++++++++++++++++++
+ configs/jackpot2lte_defconfig     | 10 +++++++
+ 4 files changed, 67 insertions(+)
+ create mode 100644 board/samsung/board-jackpot2lte.c
+ create mode 100644 configs/jackpot2lte_defconfig
+
+diff --git a/board/Kconfig b/board/Kconfig
+index 91f335f..32b3ad2 100644
+--- a/board/Kconfig
++++ b/board/Kconfig
+@@ -338,6 +338,13 @@ menu "Device Support"
+ 		help
+ 		  Say Y if you want to include support for Samsung Galaxy A8 (2018)
+ 
++	config SAMSUNG_JACKPOT2LTE
++		bool "Support for Samsung Galaxy A8+ (2018)"
++		default n
++		depends on EXYNOS_7885
++		help
++		  Say Y if you want to include support for Samsung Galaxy A8+ (2018)
++
+ 	config SAMSUNG_LUCKY7
+ 		bool "Support for Samsung Galaxy Watch FE"
+ 		default n
+diff --git a/board/Makefile b/board/Makefile
+index 2069cd2..0c405de 100644
+--- a/board/Makefile
++++ b/board/Makefile
+@@ -46,6 +46,7 @@ lib-$(CONFIG_SAMSUNG_HEROLTE) += samsung/board-herolte.o
+ lib-$(CONFIG_SAMSUNG_J4LTE) += samsung/board-j4lte.o
+ lib-$(CONFIG_SAMSUNG_J5LTE) += samsung/board-j5lte.o
+ lib-$(CONFIG_SAMSUNG_JACKPOTLTE) += samsung/board-jackpotlte.o
++lib-$(CONFIG_SAMSUNG_JACKPOT2LTE) += samsung/board-jackpot2lte.o
+ lib-$(CONFIG_SAMSUNG_LUCKY7) += samsung/board-lucky7.o
+ lib-$(CONFIG_SAMSUNG_M31) += samsung/board-m31.o
+ lib-$(CONFIG_SAMSUNG_NOBLELTE) += samsung/board-noblelte.o
+diff --git a/board/samsung/board-jackpot2lte.c b/board/samsung/board-jackpot2lte.c
+new file mode 100644
+index 0000000..16a81b7
+--- /dev/null
++++ b/board/samsung/board-jackpot2lte.c
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Copyright (c) 2022, David Wronek <w.david0@protonmail.com>
++ * Copyright (c) 2024, Ivaylo Ivanov <ivo.ivanov.ivanov1@gmail.com>
++ */
++
++#include <board.h>
++#include <util.h>
++#include <drivers/framework.h>
++#include <lib/simplefb.h>
++
++#define DECON_F_BASE		0x14860000
++#define HW_SW_TRIG_CONTROL	0x70
++
++// Early initialization
++int jackpot2lte_init(void)
++{
++	/*
++	 * S-Boot: SEC_POWER_RESET -> treat the next reset as a reboot even on
++	 * charger; clear the reboot reason (INFORM3) left by S-Boot.
++	 */
++	*(volatile unsigned int *)0x11c80808 = 0x12345678;
++	*(volatile unsigned int *)0x11c8080c = 0x12345670;
++	/* Allow framebuffer to be written to */
++	*(int*) (DECON_F_BASE + HW_SW_TRIG_CONTROL) = 0x1281;
++	return 0;
++}
++
++static struct video_info jackpot2lte_fb = {
++	.format = FB_FORMAT_ARGB8888,
++	.width = 1080,
++	.height = 2220,
++	.stride = 4,
++	.address = (void *)0xec000000
++};
++
++static const struct device jackpot2lte_devices[] = {
++	{ "simplefb", &jackpot2lte_fb, "fb" },
++};
++
++struct board_data board_ops = {
++	.name = "samsung-jackpot2lte",
++	.ops = {
++		.early_init = jackpot2lte_init,
++	},
++	.devices = jackpot2lte_devices,
++	.num_devices = ARRAY_SIZE(jackpot2lte_devices),
++	.quirks = 0
++};
+diff --git a/configs/jackpot2lte_defconfig b/configs/jackpot2lte_defconfig
+new file mode 100644
+index 0000000..d49fc7a
+--- /dev/null
++++ b/configs/jackpot2lte_defconfig
+@@ -0,0 +1,10 @@
++CONFIG_POSITION_INDEPENDENT=y
++CONFIG_EXYNOS_7885=y
++CONFIG_SAMSUNG_JACKPOT2LTE=y
++CONFIG_TEXT_BASE=0x87000000
++CONFIG_PAYLOAD_ENTRY=0xA0000000
++CONFIG_RAMDISK_ENTRY=0x84000000
++CONFIG_FRAMEBUFFER_BASE=0xec000000
++CONFIG_FRAMEBUFFER_WIDTH=1080
++CONFIG_FRAMEBUFFER_HEIGHT=2220
++CONFIG_FRAMEBUFFER_STRIDE=4
+-- 
+2.43.0
+
