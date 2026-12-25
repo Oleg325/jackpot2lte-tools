@@ -1,0 +1,37 @@
+From 1f0c135e9db9fd74caca76fba289a463f6c6f4ee Mon Sep 17 00:00:00 2001
+From: jackpot2lte <jackpot2lte@localhost>
+Date: Fri, 25 Dec 2026 15:22:00 +0400
+Subject: [PATCH] power: supply: s2mu004-charger: reassert BUCK mode while
+ charging is disallowed
+
+The S2MU004 PMIC can enter CHG mode on VBUS attach even when the driver previously selected BUCK. The cached mode_charging flag then stays false while the hardware is charging, so the mode is never rewritten and charge-control thresholds fail to hold charging off after a cable replug.
+
+Re-assert BUCK mode on every poll while VBUS is present and charging is disallowed, so the hardware converges back to the policy.
+---
+ drivers/power/supply/s2mu004-charger.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/power/supply/s2mu004-charger.c b/drivers/power/supply/s2mu004-charger.c
+index 3c04cfe28..774b0a677 100755
+--- a/drivers/power/supply/s2mu004-charger.c
++++ b/drivers/power/supply/s2mu004-charger.c
+@@ -499,8 +499,14 @@ static void s2mu004_poll_work(struct work_struct *work)
+ 		if (!vbus || float_mv != priv->float_mv)
+ 			s2mu004_set_float(priv, float_mv);
+ 
+-		/* The policy decides the charger mode: charge or buck-only. */
+-		if (allowed != priv->mode_charging)
++		/*
++		 * The policy decides the charger mode: charge or buck-only.
++		 * Re-assert BUCK on every poll while charging is disallowed:
++		 * the PMIC can enter CHG mode on VBUS attach even when the
++		 * driver previously selected BUCK, and the cached
++		 * mode_charging flag would otherwise hide that.
++		 */
++		if (allowed != priv->mode_charging || (vbus && !allowed))
+ 			s2mu004_set_charging(priv, allowed);
+ 
+ 		priv->vbus = vbus;
+-- 
+2.43.0
+

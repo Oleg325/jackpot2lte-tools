@@ -17,11 +17,12 @@ SSP/barometer and OTG.
 
 **Authoritative works / doesn't-work matrix: see [`STATUS.md`](STATUS.md).**
 
-## Current tested release
+## Releases
 
 | Item | Path | Size | SHA256 |
 |---|---|---|---|
-| **Boot image v34 (current: `CONFIG_SUSPEND=y` — s2idle; RTC alarm + Power-key wake verified)** | `C:\jackpot2lte\boot-jackpot2lte-v34.img` | 13561856 | `08dfbe87f2f6b79298895f7333f4b749461d50e880f5f2d1d36313e88d5a4abf` |
+| **Boot image v35 (current build: s2mu004 charger re-asserts BUCK on VBUS while charging is disallowed; hardware verification pending)** | `C:\jackpot2lte\boot-jackpot2lte-v35.img` | 13561856 | `eeaef1e98c50c7070955bbf60a2206b0c07bacd9a4e6a5ab6b9e99c4b07433c1` |
+| Boot image v34 (previous / fallback: `CONFIG_SUSPEND=y` - s2idle; RTC alarm + Power-key wake verified) | `C:\jackpot2lte\boot-jackpot2lte-v34.img` | 13561856 | `08dfbe87f2f6b79298895f7333f4b749461d50e880f5f2d1d36313e88d5a4abf` |
 | Boot image v33 (RTC alarm IRQ storm fix) | `C:\jackpot2lte\boot-jackpot2lte-v33.img` | 13557760 | `91c0340c656fb250c2faf06dba05f615bc8628f87fb6bcbb0b4569e7d1191e46` |
 | Boot image v32 (wakeup EINT `GIC_SPI 16`, RTC RUDR read fix, UDR poll, crypto enabled; alarm IRQ fired but hung) | `C:\jackpot2lte\boot-jackpot2lte-v32.img` | 13492224 | `36d5d0e245a558b7d7773cf8a55ccc2d7b08f509171af2eacd2780babc96f281` |
 | Boot image v30 (PMU poweroff at `0x330c`) | `C:\jackpot2lte\boot-jackpot2lte-v30.img` | 12865536 | `30a812141878b40cd99a732ea7265f3d33d61c83857476c98956cf8d684fc235` |
@@ -32,9 +33,12 @@ SSP/barometer and OTG.
 | **Rootfs tar (current: previous rootfs + openssl, cryptsetup, fscryptctl, keyutils)** | `C:\jackpot2lte\rootfs-jackpot2lte.tar.gz` | 38158613 | `1be1bfecc6a0779e6c46cfa68ea449e783f8e1a68f27a679342706b948f43a19` |
 | ACPM fvp DVFS plugin firmware | `/lib/firmware/exynos7885_acpm_fvp.fw` (also in initramfs) | 12288 | `3793478b6df52fe760a89cbcfb258a9c489365ee2d13d9dae8df2f161abadb61` |
 
-Running kernel on the phone: `7.4.0+ #26 SMP PREEMPT Fri Dec 25 01:32:47 +04 2026 aarch64` (boot v34).
+Running kernel on the phone: `7.4.0+ #26 SMP PREEMPT Fri Dec 25 01:32:47 +04 2026 aarch64` (boot v34). Boot v35 is built and published; hardware verification (including cable replug) is pending flashing.
 
-### v34 / current status highlights
+### v35 / current build highlights
+- **Charge-control threshold fix (`s2mu004-charger`):** the S2MU004 PMIC can enter CHG mode on VBUS attach even when the driver previously selected BUCK. The driver's cached `mode_charging` flag stayed false while the hardware was charging, so a charge-control limit stopped holding after a cable replug. Patch `0004` re-asserts BUCK on every poll while VBUS is present and charging is disallowed. Built from tree `8229a238`; hardware verification after flashing is pending.
+
+### v34 / previous status highlights
 - **Suspend works as s2idle (`freeze`), not deep suspend-to-RAM:** v34 enables `CONFIG_SUSPEND=y`, `CONFIG_PM_SLEEP=y`, `CONFIG_HOTPLUG_CPU=y`. `/sys/power/state` = `freeze mem`, `/sys/power/mem_sleep` = `[s2idle]`. Firmware reports PSCI v0.1 with no `SYSTEM_SUSPEND`, so there are no platform suspend ops and `mem` aliases to s2idle (RAM stays powered; no deep SoC sleep).
 - **RTC alarm wake from s2idle verified:** manual test (armed +15 s, `echo freeze`) resumed in 14 s; `rtcwake -u -d rtc0 -m freeze -s 10 -v` returned `rc=0` after 11 s; `wakealarm` cleared, RTC alarm IRQ stable, `suspend_stats` `success=3 fail=0`.
 - **Power button wake from s2idle verified:** freeze with no alarm, short Power press → resumed after 14 s; `gpio-keys` wake counted; kernel logs `wake enabled for irq 60 (gpa1-7)` and `wake enabled for irq 49 (gpa2-0)`.
@@ -97,7 +101,8 @@ Running kernel on the phone: `7.4.0+ #26 SMP PREEMPT Fri Dec 25 01:32:47 +04 202
     `HEALTH=Good`, `PRESENT=1`, `TIME_TO_FULL_NOW` while charging, and charge
     control thresholds `charge_control_start_threshold` / `charge_control_end_threshold`.
     Threshold test (start=90/end=92) completed and reset to 0/100; charger holds
-    charging off in BUCK mode while above the end threshold.
+    charging off in BUCK mode while above the end threshold. v35 fixes re-asserting
+    BUCK mode after a cable replug when the PMIC entered CHG mode on VBUS attach.
   - Charger stops charging outside 0–50 °C (cold stop <5 °C, recover 10 °C;
     warm/cool current/float derating), decodes `SC_STATUS0/1/3` faults and health,
     and reads battery temp/thresholds/capacity by name.
@@ -327,7 +332,7 @@ Paths:
 - `~/linux` — mainline Linux 7.4.0 merge (`19ccdec18`) on branch `jackpot2lte-wip`;
   base port commit `fbf7f4ba9`, feature commit `e5db4f746`
   (`arm64: exynos7885: jackpot2lte: battery/charger, LED patterns, watchdog, cpuidle, Wi-Fi AP/P2P`),
-  current HEAD `28776e506` (`rtc: s5m: fix S2MPU08 RTC time and alarm handling`).
+  current HEAD `1f0c135e9` (`power: supply: s2mu004-charger: reassert BUCK mode while charging is disallowed`).
 - `~/uniLoader` — uniLoader with `board/samsung/board-jackpot2lte.c` and
   `configs/jackpot2lte_defconfig` (`PAYLOAD_ENTRY=0xA0000000`, `TEXT_BASE=0x87000000`,
   `RAMDISK_ENTRY=0x84000000`).
@@ -340,8 +345,8 @@ Paths:
 - `~/sm-t510-ubuntu` — Exynos 7885/7904 reference patches/README.
 - Downstream refs: `~/downstream*`, `~/NOTES-JACKPOT2LTE.md`.
 
-Kernel config: current saved copy at `tools\configs\kernel-config-v34` (older
-v33/v32/v28/v23 also saved). Key features:
+Kernel config: current saved copy at `tools\configs\kernel-config-v35` (same config as v34; older
+v34/v33/v32/v28/v23 also saved). Key features:
 `eudev`-compatible userspace syscalls, `EXT4`, `MMC_DW_EXYNOS`, USB gadget
 configfs (RNDIS+ACM), `PHY_EXYNOS5_USBDRD`, `USB_DWC3_EXYNOS`, `I2C_EXYNOS_SPEEDY`,
 SCSC Wi-Fi/BT (`SCSC_WLAN`, `SCSC_BT`, `CFG80211`, `BT`; AP/P2P enabled),
@@ -378,7 +383,7 @@ wsl -d jackpot2lte -- bash /mnt/c/jackpot2lte/tools/enable-cpufreq-thermal.sh
 Pack boot image:
 
 ```bash
-wsl -d jackpot2lte -- bash /mnt/c/jackpot2lte/tools/jp-pack.sh v34
+wsl -d jackpot2lte -- bash /mnt/c/jackpot2lte/tools/jp-pack.sh v35
 ```
 
 `jp-pack.sh` rebuilds `~/initramfs-min.cpio.gz` from `~/initramfs-v4` and
@@ -386,29 +391,31 @@ wsl -d jackpot2lte -- bash /mnt/c/jackpot2lte/tools/jp-pack.sh v34
 initramfs into `~/uniLoader/blob/`, builds uniLoader, runs `mkbootimg.py`, checks
 size `<= 32 MiB`, prints SHA256, and copies the result to `C:\jackpot2lte`.
 
-## Reproducing the v34 build (source, DTS, config, patches)
+## Reproducing the v35 build (source, DTS, config, patches)
 
 - **Kernel source:** branches `jackpot2lte-wip` (default) and `master` in
   <https://github.com/Oleg325/jackpot2lte-linux/tree/jackpot2lte-wip>
-  (both at HEAD `28776e506`, base `19ccdec18`). It adds the SM-A730F `exynos7885-jackpot2lte.dts`
+  (both at HEAD `1f0c135e9`, base `19ccdec18`). It adds the SM-A730F `exynos7885-jackpot2lte.dts`
   (the upstream `exynos7885-jackpotlte.dts` is the SM-A530F Galaxy A8), puts the
   `exynos7885-jackpot2lte.dtb` target in `arch/arm64/boot/dts/exynos/Makefile`, and
   fixes the wakeup EINT interrupt to `GIC_SPI 16` in
   `arch/arm64/boot/dts/exynos/exynos7885.dtsi` (`GIC_SPI 130` remains on the
   separate `pinctrl_dispaud` node).
 - **Exact DTS snapshots:** `tools/dts/exynos7885-jackpot2lte.dts` and
-  `tools/dts/exynos7885.dtsi` (copies of the v34 kernel tree).
-- **Kernel config:** `tools/configs/kernel-config-v34` (matches the build `.config`).
-- **Patches used for v34:** `tools/patches/0001..0003` (kernel; `git am` on
-  `19ccdec18`), plus `tools/patches/0001-board-samsung-...patch` for uniLoader.
+  `tools/dts/exynos7885.dtsi` (copies of the v35 kernel tree).
+- **Kernel config:** `tools/configs/kernel-config-v35` (matches the build `.config`; identical to v34).
+- **Patches used for v35:** `tools/patches/0001..0004` (kernel; `git am` on
+  `19ccdec18`; `0004` fixes the charger BUCK-mode re-assert on cable replug),
+  plus `tools/patches/0001-board-samsung-...patch` for uniLoader.
 - **Reproducible build:** `bash tools/rebuild-from-patches.sh [workdir] [jobs]`
-  clones `torvalds/linux`, checks out `19ccdec18`, applies the three kernel
-  patches, verifies the resulting tree hash (`f05fc42f…`), installs the v34
+  clones `torvalds/linux`, checks out `19ccdec18`, applies the four kernel
+  patches, verifies the resulting tree hash (`8229a238…`), installs the v35
   config, runs `olddefconfig`, and builds `Image` + `exynos7885-jackpot2lte.dtb`;
   it also patches uniLoader (`ebfce2a`, same content as `4b616be`). The resulting
-  DTB hash (`14a245be…`) matches the DTB embedded in `boot-jackpot2lte-v34.img`.
-- **Manifest:** `tools/v34-manifest.txt` lists hashes of the DTS, config, patches,
-  DTB, Image and boot image.
+  DTB hash (`14a245be…`) matches the DTB embedded in `boot-jackpot2lte-v35.img`.
+- **Manifest:** `tools/v35-manifest.txt` lists hashes of the DTS, config, patches,
+  DTB, Image and boot image; `tools/v34-manifest.txt` is retained for the previous
+  release.
 
 ## Tools (`C:\jackpot2lte\tools\`)
 
@@ -424,7 +431,7 @@ size `<= 32 MiB`, prints SHA256, and copies the result to `C:\jackpot2lte`.
 - `capture-com16.ps1` — serial log capture / sysrq reboot helper.
 - `jp-v21.sh` — kernel config feature script used before v23.
 - `enable-cpufreq-thermal.sh` — enable ACPM/cpufreq/thermal/energy-model configs.
-- `configs/kernel-config-v34` (current; older v33/v32/v28/v23), `configs/uniloader-jackpot2lte_defconfig` — saved configs.
+- `configs/kernel-config-v35` (current, identical to v34; older v34/v33/v32/v28/v23), `configs/uniloader-jackpot2lte_defconfig` - saved configs.
 - On-device helpers (in rootfs, not in `tools\`): `/usr/local/bin/wifi-ap`, `/usr/local/bin/wifi-p2p`.
 - `tools\bin\` holds the aarch64 test helpers `cryptotest`, `memrw`, `pmicreg`, `rtc_dump`, `rtcprobe`; `tools\wdtguard` is the watchdog guard binary. Partition dumps `pit.txt`/`pit2.txt` are in `tools\`.
 - `recovery\` holds the latest recovery images (`twrp-3.7.0_9-0-jackpot2lte.img`, `orangefox-recovery.img`); top-level `boot-jackpot2lte.img` is the stock boot-image backup; `heimdall-1.4.2\` is the download-mode flashing tool.
@@ -437,6 +444,10 @@ Full works / doesn't-work matrix: [`STATUS.md`](STATUS.md).
 - **RTC alarm from hard poweroff:** does **not** power the board back on. On battery,
   poweroff stays off; a manual Power press is required to boot. (Alarm latches in
   PMIC and is seen on boot, but does not re-enable the AP.)
+- **Charge-control limit after cable replug (v35):** fixed in source/patch `0004`
+  and baked into `boot-jackpot2lte-v35.img`; hardware verification after flashing
+  is pending. v34 and earlier could keep charging after a cable replug if the PMIC
+  entered CHG mode while the driver's cached mode flag was false.
 - **Suspend (v34):** s2idle works (`rtcwake -m freeze -s 10` returned rc=0 after
   11 s; Power-key wake also verified; `suspend_stats` success=3 fail=0).
   Deep suspend-to-RAM is unavailable: PSCI v0.1, no `SYSTEM_SUSPEND`, no platform
@@ -462,6 +473,7 @@ Full works / doesn't-work matrix: [`STATUS.md`](STATUS.md).
 - **Crypto:** all current tests pass (AF_ALG, dm-crypt/LUKS2, fscrypt, OpenSSL,
   keyctl); hardware SlimSSS/Hash/TRNG engines are not enabled/verified.
 - **Video/GPU:** unsupported in this build (no drivers/devices; CPU software only).
-- **Local git commits:** kernel `28776e506` (current; RTC fixes, `~/linux` branch
-  `jackpot2lte-wip`), earlier `e5db4f746`; uniLoader `4b616be` (`~/uniLoader`,
+- **Local git commits:** kernel `1f0c135e9` (current; s2mu004 charger BUCK-mode
+  re-assert, `~/linux` branch `jackpot2lte-wip`), earlier `28776e506` (RTC fixes),
+  `e5db4f746`; uniLoader `4b616be` (`~/uniLoader`,
   branch `master`); saved configs + this README/STATUS/tools are the backup.

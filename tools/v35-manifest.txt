@@ -1,0 +1,35 @@
+jackpot2lte v35 source/build manifest (verified 2026-12-25)
+
+Kernel base commit : 19ccdec18fd37b0d8444f1eccf231f2e344450a2 (torvalds/linux)
+Kernel repo        : https://github.com/Oleg325/jackpot2lte-linux (default branch jackpot2lte-wip)
+Kernel branches    : jackpot2lte-wip (default) and master, both at the same HEAD
+Kernel source HEAD : 1f0c135e9db9fd74caca76fba289a463f6c6f4ee
+Kernel source tree : 8229a238f7ffc86871d95302e7ffb7cca6f8fe8a
+Kernel patches     : tools/patches/0001..0004 (applied on 19ccdec18)
+Kernel config      : tools/configs/kernel-config-v35 (identical to build .config)
+
+SHA256 hashes:
+099210df4283a42902cf1abc7dc1bbbf786746f8b3695388b539ce89b38e9ef3  tools/dts/exynos7885-jackpot2lte.dts (9982 bytes)
+40c6872379cc16a9a7239a56f4a1a56b2b770c5a5960e3cc9c1588e2e2980e59  tools/dts/exynos7885.dtsi (22465 bytes; wakeup-interrupt-controller uses GIC_SPI 16, while GIC_SPI 130 belongs to the separate pinctrl_dispaud node)
+da8889f7a601cc664e7ce7905674dad40969b6913f028f919c9911db41c428aa  tools/configs/kernel-config-v35 (114418 bytes)
+eec7c0c2aa86c98ec3ed1a184f931aab9586462a0612cf976a90e7b7aeb078dd  tools/patches/0001-arm64-exynos7885-add-Samsung-Galaxy-A8-2018-jackpot2.patch
+92764e92871bc528c2538616c698e9b1c2ce8b6eadefc232ad2e96680e769687  tools/patches/0002-arm64-exynos7885-jackpot2lte-battery-charger-LED-pat.patch
+4dc79d236abdae04c3776a7868b449707fa2cc9d9d07c08cbe1ae10d3eb8277a  tools/patches/0003-rtc-s5m-fix-S2MPU08-RTC-time-and-alarm-handling.patch
+edf067021d0241b8b52b168f030d95b741314d74fc9a65aa196c499df78a90bf  tools/patches/0004-power-supply-s2mu004-charger-reassert-BUCK-mode.patch
+c286c54c0ff2b33ef6606869d7ca144453bd33e1265f3b1c873f42fcfd762ed6  tools/patches/0001-board-samsung-add-Galaxy-A8-2018-jackpot2lte-support.patch
+
+Built artifacts:
+14a245beb8d958b5da26bf9e2268bdc4b0a25d903970a289cb930fce30932f38  arch/arm64/boot/dts/exynos/exynos7885-jackpot2lte.dtb (31118 bytes)
+ba78f01fb98fc22a2f14a11916f2d2ee55ea55591302a75db9a16afff7d879a8  arch/arm64/boot/Image (12257288 bytes)
+eeaef1e98c50c7070955bbf60a2206b0c07bacd9a4e6a5ab6b9e99c4b07433c1  boot-jackpot2lte-v35.img (13561856 bytes)
+
+The DTB embedded in boot-jackpot2lte-v35.img is byte-identical to the built DTB
+(sha256 14a245beb8d958b5da26bf9e2268bdc4b0a25d903970a289cb930fce30932f38).
+The kernel Image and DTB embedded in boot-jackpot2lte-v35.img are byte-identical
+to the built arch/arm64/boot/Image and DTB.
+Applying tools/patches/0001..0004 to 19ccdec18 reproduces the exact source tree
+8229a238f7ffc86871d95302e7ffb7cca6f8fe8a.
+v35 adds patch 0004: s2mu004-charger re-asserts BUCK mode on every poll while
+VBUS is present and charging is disallowed, fixing charge-control thresholds
+after a cable replug.
+The previous tools/v34-manifest.txt is retained for boot-jackpot2lte-v34.img.

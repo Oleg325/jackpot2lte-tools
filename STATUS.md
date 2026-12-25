@@ -8,8 +8,9 @@ Login: `root` or regular user (password set on the device, not stored in this re
 AI assistance: much of the bring-up, driver work, scripts and documentation was done with AI assistance; hardware results were verified on the device.
 
 Latest artifacts:
-- `boot-jackpot2lte-v34.img` — size `13561856`, SHA256 `08dfbe87f2f6b79298895f7333f4b749461d50e880f5f2d1d36313e88d5a4abf` (adds `CONFIG_SUSPEND=y`, `CONFIG_PM_SLEEP=y`, `CONFIG_HOTPLUG_CPU=y` — suspend-to-idle / s2idle)
-- Previous: `boot-jackpot2lte-v33.img` — size `13557760`, SHA256 `91c0340c656fb250c2faf06dba05f615bc8628f87fb6bcbb0b4569e7d1191e46`
+- `boot-jackpot2lte-v35.img` - size `13561856`, SHA256 `eeaef1e98c50c7070955bbf60a2206b0c07bacd9a4e6a5ab6b9e99c4b07433c1` (s2mu004 charger re-asserts BUCK on VBUS while charging is disallowed; built, hardware verification pending)
+- Previous: `boot-jackpot2lte-v34.img` - size `13561856`, SHA256 `08dfbe87f2f6b79298895f7333f4b749461d50e880f5f2d1d36313e88d5a4abf` (adds `CONFIG_SUSPEND=y`, `CONFIG_PM_SLEEP=y`, `CONFIG_HOTPLUG_CPU=y` - suspend-to-idle / s2idle; current running image)
+- `boot-jackpot2lte-v33.img` - size `13557760`, SHA256 `91c0340c656fb250c2faf06dba05f615bc8628f87fb6bcbb0b4569e7d1191e46`
 - `rootfs-jackpot2lte.tar.gz` — size `38158613`, SHA256 `1be1bfecc6a0779e6c46cfa68ea449e783f8e1a68f27a679342706b948f43a19` (adds openssl, cryptsetup, fscryptctl, keyutils; reinstall-verified via COM16 + initramfs recovery on 2026-12-25)
 
 ---
@@ -37,7 +38,7 @@ Latest artifacts:
 - `s2mu004-charger` + `s2mu004-fuel-gauge` working; battery properties readable: status, capacity, voltage, current, temperature (`temp` is millidegrees C, e.g. `310` = **31.0 °C**), health, charge_full 3.5 Ah, energy, thresholds.
 - **Battery-only operation verified** (USB unplugged, `online=0`, `status=Discharging`): capacity 99%, current ≈ −239…−265 mA, voltage ≈ 4.29 V, battery 30.1–31.0 °C, `health=Good`; phone stayed reachable over Wi-Fi and SSH on battery alone.
 - USB SDP charging: 500 mA input / 500 mA charge; charger reports Charging / Full and health Good.
-- Charge-control thresholds tested (`start=90` / `end=92`, reset to 0/100); charging stops above end threshold.
+- Charge-control thresholds tested (`start=90` / `end=92`, reset to 0/100); charging stops above end threshold. **v35 fix:** re-asserts BUCK mode on every poll while VBUS is present and charging is disallowed, so the PMIC cannot stay in CHG mode after a cable replug; hardware verification pending flashing.
 - Thermal/charge soak (150 s, 8 CPU cores loaded): CPU peak **82 °C**, big cores throttled 1768→1664→1560 MHz; AP ≈55.8 °C; battery ≈32.6 °C; charger stayed Charging/Good.
 - **Poweroff cuts power** (`PMU` poweroff at `0x330c`, mask `0x5200`). On battery with no charger it stays off.
 - **USB/charger auto-power-on caveat:** while USB/charger is connected, the PMIC powers the board back on about **8–14 s** after poweroff (same class of behavior as SM-T510). Unplug USB/charger first if you want it to remain off.
@@ -151,6 +152,7 @@ Latest artifacts:
 
 | Image | Size | SHA256 | Main change |
 |---|---:|---|---|
+| `boot-jackpot2lte-v35.img` | 13561856 | `eeaef1e98c50c7070955bbf60a2206b0c07bacd9a4e6a5ab6b9e99c4b07433c1` | s2mu004 charger re-asserts BUCK mode on VBUS while charging is disallowed (fixes threshold hold after cable replug); built, hardware verification pending |
 | `boot-jackpot2lte-v34.img` | 13561856 | `08dfbe87f2f6b79298895f7333f4b749461d50e880f5f2d1d36313e88d5a4abf` | `CONFIG_SUSPEND=y` + `PM_SLEEP` + `HOTPLUG_CPU` (s2idle; RTC alarm and Power-key wake verified) |
 | `boot-jackpot2lte-v33.img` | 13557760 | `91c0340c656fb250c2faf06dba05f615bc8628f87fb6bcbb0b4569e7d1191e46` | RTC alarm IRQ storm fix (mask/stop/clear/unmask RTCA0) |
 | `boot-jackpot2lte-v32.img` | 13492224 | `36d5d0e245a558b7d7773cf8a55ccc2d7b08f509171af2eacd2780babc96f281` | Wakeup EINT GIC_SPI 16, RTC RUDR read fix, UDR poll, crypto config; alarm IRQ fired but hung |
@@ -159,5 +161,5 @@ Latest artifacts:
 | `boot-jackpot2lte-v28.img` | 12865536 | `8ef4966c387a345ece894056e1538f402758cafe324207376c646e0085a5c5b3` | Watchdog clock, P2P wiphy deadlock fix, charger shutdown hook |
 | `boot-jackpot2lte-v25.img` | 12865536 | `7d846997b3542ca307ebddb79188c78fa700a774ba6f587202a4e13a6f10ad99` | Battery/charger, LED patterns, watchdog, cpuidle |
 
-Kernel repo HEAD: `28776e506 rtc: s5m: fix S2MPU08 RTC time and alarm handling` (includes GIC_SPI 16 DTS change and RTC UDR/time/alarm fixes); previous `e5db4f746`.
-Kernel config saved at `tools/configs/kernel-config-v34` (current; `CONFIG_SUSPEND=y`, `CONFIG_PM_SLEEP=y`, `CONFIG_HOTPLUG_CPU=y`); previous `tools/configs/kernel-config-v33`. The v34 change is config-only (`scripts/config --enable SUSPEND` + `olddefconfig`); no new source commits were needed beyond `28776e506`. The GitHub branch contains the same source (`GIC_SPI 16` in `exynos7885.dtsi`, DTB target in Makefile); the compiled DTB hash `14a245be…` matches the DTB embedded in `boot-jackpot2lte-v34.img`, and exact DTS snapshots are in `tools/dts/`.
+Kernel repo HEAD: `1f0c135e9 power: supply: s2mu004-charger: reassert BUCK mode while charging is disallowed` (includes GIC_SPI 16 DTS change, RTC UDR/time/alarm fixes and v35 charger fix); previous `28776e506`, `e5db4f746`.
+Kernel config saved at `tools/configs/kernel-config-v35` (current; identical to v34; `CONFIG_SUSPEND=y`, `CONFIG_PM_SLEEP=y`, `CONFIG_HOTPLUG_CPU=y`); previous `tools/configs/kernel-config-v34` and `v33`. v35 adds kernel patch `tools/patches/0004-power-supply-s2mu004-charger-reassert-BUCK-mode.patch`; applying `0001..0004` to `19ccdec18` reproduces tree `8229a238…`. The GitHub branches `jackpot2lte-wip` (default) and `master` both point at `1f0c135e9` (`GIC_SPI 16` in `exynos7885.dtsi`, DTB target in Makefile); the compiled DTB hash `14a245be…` matches the DTB embedded in `boot-jackpot2lte-v35.img`, and exact DTS snapshots are in `tools/dts/`.
